@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>JP5 Siteswap Viewer</title>
+  </head>
+  <body>
+    <canvas id="scene"></canvas>
+    <details id="pattern-panel">
+      <summary id="pattern-summary">Pattern settings</summary>
+      <form id="pattern-form" autocomplete="off">
+        <label>
+          MHN+ / siteswap
+          <input id="pattern" value="3" spellcheck="false" />
+        </label>
+        <label>
+          Alternating hands
+          <input id="hands" value="R,L" spellcheck="false" />
+        </label>
+        <label>
+          Forearm yaw (degrees, in sequence)
+          <input id="forearm-yaw" value="20,-20" spellcheck="false" />
+        </label>
+        <label>
+          Seconds per beat
+          <input id="beat-duration" type="number" min="0.05" max="10" step="0.05" value="0.5" />
+        </label>
+        <label>
+          Dwell after catch (beats)
+          <input id="dwell-catch" type="number" min="0" step="any" value="0" />
+        </label>
+        <label>
+          Dwell before throw (beats)
+          <input id="dwell-throw" type="number" min="0" step="any" value="1.0" />
+        </label>
+        <button type="submit">Play pattern</button>
+        <p id="status" role="status">Preparing viewer...</p>
+      </form>
+    </details>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

@@ -1,0 +1,103 @@
+html,
+body,
+#scene {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+}
+
+body {
+  background: #101522;
+  color: #f3eadb;
+  font-family: system-ui, sans-serif;
+}
+
+#scene {
+  display: block;
+}
+
+#pattern-panel {
+  position: fixed;
+  bottom: 20px;
+  left: 20px;
+  z-index: 1;
+}
+
+#pattern-panel summary {
+  width: fit-content;
+  padding: 10px 14px;
+  border: 1px solid #495269;
+  border-radius: 8px;
+  background: #101522e8;
+  color: #e7bd75;
+  cursor: pointer;
+  list-style: none;
+}
+
+#pattern-panel summary::-webkit-details-marker {
+  display: none;
+}
+
+#pattern-panel[open] summary {
+  margin-bottom: 8px;
+}
+
+#pattern-form {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  width: min(260px, calc(100vw - 68px));
+  padding: 14px;
+  border: 1px solid #495269;
+  border-radius: 10px;
+  background: #101522e8;
+  box-shadow: 0 8px 28px #0005;
+}
+
+#pattern-form label {
+  display: grid;
+  gap: 5px;
+  color: #e7bd75;
+  font-size: 12px;
+  letter-spacing: 0.04em;
+}
+
+#pattern-form input {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  padding: 8px;
+  border: 1px solid #495269;
+  border-radius: 5px;
+  background: #20283a;
+  color: #f3eadb;
+  font: inherit;
+}
+
+#pattern-form button {
+  align-self: end;
+  padding: 9px 12px;
+  border: 0;
+  border-radius: 5px;
+  background: #e7bd75;
+  color: #101522;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+#status {
+  grid-column: 1 / -1;
+  min-height: 1em;
+  margin: 0;
+  color: #d7dbea;
+  font-size: 13px;
+}
+
+@media (max-width: 640px) {
+  #pattern-form {
+    grid-template-columns: 1fr;
+    width: min(240px, calc(100vw - 68px));
+  }
+}
