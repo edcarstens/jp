@@ -1,6 +1,6 @@
-# JP5 MHN+ Siteswap Viewer
+# JP MHN+ Juggling Pattern Viewer
 
-JP5 is a standalone Three.js viewer with a Rapier physics world and the JP4 procedural humanoid. It supports one-row, non-multiplex patterns and an alternating two-hand sequence.
+JP is a standalone Three.js viewer with a Rapier physics world and procedural humanoid jugglers. MHN patterns can contain multiple jugglers and rows.
 
 ## Run on Windows
 
@@ -10,26 +10,47 @@ JP5 is a standalone Three.js viewer with a Rapier physics world and the JP4 proc
 
 Open the localhost URL printed by Vite. Build with `.\build.cmd`; run unit tests with `.\test.cmd`.
 
-## Pattern input
+## MHN input
 
-The default is the 3-ball cascade (`3`). Supported forms include:
+Enter rows as a bracketed list. Each row starts with its source label, followed by one destination-and-height token per beat. Labels and throw tokens are unquoted:
 
-- Siteswap digits: `561` (single-digit throws only)
-- Comma-separated integers: `10,0`
-- Arrays: `[5,6,1]` or `[[5,6,1]]`
-- MHN+ JSON, for example `[[[[0,5]],[[0,6]],[[0,1]]]]`
-- Simplified one-row MHN+ JSON: `[[[0,5],[0,6],[0,1]]]`
+```text
+[[AL, AR2, AL3], [AR, AR3, AL2]]
+```
 
-The pattern can also be supplied in the URL with the `mhn` query parameter. For example, `?mhn=%5B5%2C3%5D` loads and starts `[5,3]`.
+This has two rows for juggler A: left hand (`AL`) and right hand (`AR`). Each row has two beats; a token such as `AR2` means a throw of height 2 to A's right hand. All rows must have the same number of beats. Use `0` for a beat with no throw.
 
-Each column must have zero or one throw. A throw pair must target row 0. The viewer rejects multiplexing, multiple rows, colliding landing slots, and patterns whose average throw height is not an integer. The integer average is used as the ball count.
+A throw height without a row label sends to the same row it is in. For example, `[[AL, AR2, 3], [AR, 3, AL2]]` is equivalent to `[[AL, AR2, AL3], [AR, AR3, AL2]]`.
 
-The hand sequence defaults to `R,L` and may be reversed to `L,R`. Forearm yaw is entered in degrees as a repeating sequence, for example `[0, 35, 10]`; angles apply to consecutive beats and repeat, while each catch pose mirrors that beat's release yaw. The default is `[20, -20]`, matching the original symmetric movement for `R,L`. One beat defaults to 0.5 seconds and can be changed in the viewer. Dwell controls are measured in beats and default to `[dwell_catch, dwell_throw] = [0, 1]`.
+Labels ending in `R` or `L` select that juggler's right or left hand. A label without either suffix identifies the juggler and alternates hands according to the default hand-sequence setting. For example, `[[A, B3, A3], [B, A3, B3]]` describes two jugglers, A and B.
 
-For a throw in pattern column `i` with height `h`, its scheduled launch is `(i + dwell_throw) * beatDuration`; its catch is `(i + h - dwell_catch) * beatDuration`. Its flight lasts `(h - dwell_catch - dwell_throw) * beatDuration`. Dwell values must be non-negative, and every positive throw must retain positive flight time. With alternating `R,L`, the default `[0,1]` makes each throw coincide with a catch in the opposite hand.
+The pattern can also be supplied in the URL with the `mhn` query parameter.
+
+The viewer rejects multiplexing, rows with different periods, source-hand conflicts, colliding landing slots, and patterns whose average throw height is not a whole number. The ball count is the sum of throw heights divided by the number of beats.
+
+## Juggler positions
+
+One juggler stands at the origin. Multiple jugglers are evenly spaced around a horizontal circle, with adjacent jugglers 3.5 world units apart and each facing inward. The default order is natural label order, so numbered jugglers such as `A0`–`A4` occupy consecutive positions by index, regardless of hand-sequence order.
+
+Custom positions can be supplied with the `juggler_positions` URL query parameter as URL-encoded JSON, keyed by the juggler labels used in the MHN pattern:
+
+```json
+{
+  "A": { "position": [-1.75, 0, 0], "yawDegrees": 90 },
+  "B": { "position": [1.75, 0, 0], "yawDegrees": -90 }
+}
+```
+
+`position` is `[x, y, z]`. `yawDegrees` rotates around the vertical axis: 0 faces world +Z, and positive angles turn toward +X. A custom object must specify every juggler in the pattern and no others; when present, it replaces the default formation.
+
+The default hand sequence is `R,L` and may be reversed to `L,R`. For patterns with multiple hands or jugglers, enter a labeled sequence such as `A0R,A1L,A2R,A3L,A4R,A0L,A1R,A2L,A3R,A4L`. At beat `i`, that selects the source hand; a throw of height `h` lands on sequence entry `(i + h) % sequence length`. MHN row label `A` matches juggler IDs `A0` through `A4`, so a row can describe throws by the whole group while the sequence selects each actor.
+
+Self-returns are automatically held when that hand has no intervening throw or catch before the scheduled return. Enable **Force throws instead of automatically holding self-returns** (`throwHolds`) to make those returns ballistic throws instead. Holds still count toward the ball count using their original heights. Increasing `dwell_throw` also spreads the throw preparation and follow-through motions over more beats; catch preparation continues to follow the catch timing. Forearm yaw is entered in degrees as a repeating sequence, for example `[0, 35, 10]`; angles apply to consecutive beats and repeat, while each catch pose mirrors that beat's release yaw. The default is `[20, -20]`. One beat defaults to 0.5 seconds and can be changed in the viewer. Dwell controls are measured in beats and default to `[dwell_catch, dwell_throw] = [0, 1]`.
+
+For a ballistic throw in beat `i` with height `h`, its scheduled launch is `(i + dwell_throw) * beatDuration`; its catch is `(i + h - dwell_catch) * beatDuration`. Its flight lasts `(h - dwell_catch - dwell_throw) * beatDuration`. Dwell values must be non-negative, and every ballistic throw must retain positive flight time. Holds do not launch or schedule a catch.
 
 ## Scheduling model
 
-The viewer starts empty. The precalculation Web Worker creates balls on initial throws until the inferred ball count is reached, then recycles caught balls. Every throw starts and lands at the sampled hand positions and follows a gravity-only ballistic trajectory. Ball sensor overlaps do not change trajectories; the first ball-ball overlap is reported as an error. All throw heights use the same release and catch poses; adjust each forearm yaw to choose the hand movement, especially for patterns such as `[5,3]` that may collide with the default movement. The worker calculates launch velocities and prepares throw/catch events ahead of playback. It initially fills ten periods and continues as the viewer advances, never planning more than ten periods ahead. If the viewer reaches the precalculated time boundary, it pauses until the worker supplies more events.
+The viewer starts empty. The precalculation Web Worker creates balls on initial throws until the inferred ball count is reached, then recycles caught balls. Ball colors are distributed across the pattern's ball count, and each juggler has a distinct shirt color. Each juggler is rendered as a separate avatar. Every throw starts and lands at the sampled hand positions and follows a gravity-only ballistic trajectory. Ball sensor overlaps do not change trajectories; the first ball-ball overlap is reported as an error. All throw heights use the same release and catch poses; adjust forearm yaw to choose hand movement. The worker calculates launch velocities and prepares throw/catch events ahead of playback. It initially fills ten periods and continues as the viewer advances, never planning more than ten periods ahead. If the viewer reaches the precalculated time boundary, it pauses until the worker supplies more events.
 
 Only ordinary ballistic throws are supported; there are no bounce throws or multiplexes.

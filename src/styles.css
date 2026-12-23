@@ -63,6 +63,18 @@ body {
   letter-spacing: 0.04em;
 }
 
+#pattern-form .checkbox-label {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+#pattern-form input#throw-holds {
+  width: auto;
+  margin: 0;
+}
+
 #pattern-form input {
   box-sizing: border-box;
   width: 100%;

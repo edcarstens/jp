@@ -37,12 +37,12 @@ function segment(parent, name, length, width, material, position = new THREE.Vec
   return joint
 }
 
-export function createDefaultHumanoid() {
+export function createDefaultHumanoid(shirtColor = 0x246775) {
   const root = new THREE.Group()
   root.name = 'defaultHumanoid'
 
   const skin = new THREE.MeshStandardMaterial({ color: 0xd9a17f, roughness: 0.82 })
-  const clothes = new THREE.MeshStandardMaterial({ color: 0x246775, roughness: 0.72 })
+  const clothes = new THREE.MeshStandardMaterial({ color: shirtColor, roughness: 0.72 })
   const pants = new THREE.MeshStandardMaterial({ color: 0x283449, roughness: 0.9 })
 
   const hips = bone('hips', new THREE.Vector3(0, 1.08, 0))

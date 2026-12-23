@@ -16,15 +16,20 @@ let readySent = false
 let pumping = false
 let pendingEvents = []
 
+function errorMessage(error) {
+  return error instanceof Error ? error.message : String(error)
+}
+
 self.onmessage = event => {
   const message = event.data
   if (message.type === 'init') {
+    generator = undefined
     try {
-      period = message.throws.length
+      period = message.period
       beatDuration = message.beatDuration
       dwellCatch = message.dwellCatch
       dwellThrow = message.dwellThrow
-      preparationFraction = message.preparationFraction
+      preparationFraction = message.preparationFraction * Math.max(1, dwellThrow)
       initialLeadTime = period * beatDuration * 10
       generator = createEventGenerator(message)
       requestedTime = 0
@@ -32,7 +37,7 @@ self.onmessage = event => {
       readySent = false
       pump()
     } catch (error) {
-      self.postMessage({ type: 'error', message: error.message })
+      self.postMessage({ type: 'error', message: errorMessage(error) })
     }
   } else if (message.type === 'advance' && generator) {
     requestedTime = Math.max(requestedTime, message.viewerTime)
@@ -47,66 +52,65 @@ function pump() {
 }
 
 function generateChunk() {
-  const targetBeat = getLookaheadBeatLimit(
-    requestedTime,
-    period,
-    beatDuration,
-    dwellCatch,
-    dwellThrow,
-    preparationFraction,
-  )
-  const generatedEvents = []
-  let beatsGenerated = 0
-
   try {
-    while (generator.nextBeat < targetBeat && beatsGenerated < 128) {
-      generatedEvents.push(...generator.generateNextBeat())
-      beatsGenerated++
-    }
-  } catch (error) {
-    pumping = false
-    self.postMessage({ type: 'error', message: error.message })
-    return
-  }
-
-  if (generatedEvents.length) {
-    pendingEvents.push(...generatedEvents)
-  }
-
-  const generatedThrough = Math.min(
-    requestedTime + initialLeadTime,
-    getPrecalculatedThrough(
-      generator.nextBeat,
+    const targetBeat = getLookaheadBeatLimit(
+      requestedTime,
+      period,
       beatDuration,
       dwellCatch,
       dwellThrow,
       preparationFraction,
-    ),
-  )
+    )
+    const generatedEvents = []
+    let beatsGenerated = 0
+    while (generator.nextBeat < targetBeat && beatsGenerated < 128) {
+      generatedEvents.push(...generator.generateNextBeat())
+      beatsGenerated++
+    }
 
-  pendingEvents.sort((a, b) => a.time - b.time || eventPriority(a.type) - eventPriority(b.type))
-  let readyEventCount = 0
-  while (readyEventCount < pendingEvents.length &&
-    pendingEvents[readyEventCount].time <= generatedThrough) {
-    readyEventCount++
-  }
-  if (readyEventCount > 0) {
-    self.postMessage({
-      type: 'events',
-      events: pendingEvents.splice(0, readyEventCount),
-    })
-  }
-  self.postMessage({ type: 'progress', generatedThrough })
+    if (generatedEvents.length) {
+      pendingEvents.push(...generatedEvents)
+    }
 
-  if (!readySent && generatedThrough >= initialLeadTime - 0.00001) {
-    readySent = true
-    self.postMessage({ type: 'ready' })
-  }
+    const generatedThrough = Math.min(
+      requestedTime + initialLeadTime,
+      getPrecalculatedThrough(
+        generator.nextBeat,
+        beatDuration,
+        dwellCatch,
+        dwellThrow,
+        preparationFraction,
+      ),
+    )
 
-  pumping = false
-  if (generator.nextBeat < targetBeat) pump()
+    pendingEvents.sort((a, b) => a.time - b.time || eventPriority(a.type) - eventPriority(b.type))
+    let readyEventCount = 0
+    while (readyEventCount < pendingEvents.length &&
+      pendingEvents[readyEventCount].time <= generatedThrough) {
+      readyEventCount++
+    }
+    if (readyEventCount > 0) {
+      self.postMessage({
+        type: 'events',
+        events: pendingEvents.splice(0, readyEventCount),
+      })
+    }
+    self.postMessage({ type: 'progress', generatedThrough })
+
+    if (!readySent && generatedThrough >= initialLeadTime - 0.00001) {
+      readySent = true
+      self.postMessage({ type: 'ready' })
+    }
+
+    pumping = false
+    if (generator.nextBeat < targetBeat) pump()
+  } catch (error) {
+    generator = undefined
+    pumping = false
+    self.postMessage({ type: 'error', message: errorMessage(error) })
+  }
 }
 
 function eventPriority(type) {
-  return type === 'catch' ? 0 : type === 'throw' ? 2 : 1
+  return type === 'catch' ? 0 : type === 'hold' ? 1 : type === 'throw' ? 3 : 2
 }

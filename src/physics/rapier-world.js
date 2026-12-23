@@ -20,7 +20,7 @@ export async function createPhysicsWorld(scene) {
   return {
     world,
     RAPIER,
-    createBall(position, radius = BALL_RADIUS) {
+    createBall(position, radius = BALL_RADIUS, color = 0xa855f7) {
       const body = world.createRigidBody(
         RAPIER.RigidBodyDesc.dynamic()
           .setTranslation(position.x, position.y, position.z)
@@ -36,7 +36,7 @@ export async function createPhysicsWorld(scene) {
 
       const mesh = new THREE.Mesh(
         new THREE.SphereGeometry(radius, 24, 16),
-        new THREE.MeshStandardMaterial({ color: 0xa855f7, roughness: 0.3 }),
+        new THREE.MeshStandardMaterial({ color, roughness: 0.3 }),
       )
       scene.add(mesh)
       return { body, colliderHandle: collider.handle, mesh, radius }

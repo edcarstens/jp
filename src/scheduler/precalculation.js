@@ -1,11 +1,26 @@
 const SIDE_NAMES = { R: 'right', L: 'left' }
 
-function positionForBeat(positions, hand, beat) {
-  const handPositions = positions[hand]
+function handForLabel(hand, sequence, beat) {
+  return hand ?? sequence.hands[beat % sequence.hands.length]
+}
+
+function handSequenceEntry(sequence, beat) {
+  return sequence.entries[beat % sequence.entries.length]
+}
+
+function positionForBeat(positions, juggler, hand, beat) {
+  const handPositions = positions[juggler]?.[SIDE_NAMES[hand]]
+  if (!handPositions) {
+    throw new Error(`No hand positions are available for ${juggler}${hand}`)
+  }
   const position = Array.isArray(handPositions[0])
     ? handPositions[beat % handPositions.length]
     : handPositions
   return [...position]
+}
+
+function handKey(juggler, hand) {
+  return `${juggler}:${hand}`
 }
 
 export function getLookaheadBeatLimit(
@@ -44,7 +59,8 @@ export function getPrecalculatedThrough(
 }
 
 export function createEventGenerator({
-  throws,
+  rows,
+  period,
   ballCount,
   handSequence,
   beatDuration,
@@ -55,8 +71,11 @@ export function createEventGenerator({
   dwellCatch = 0,
   dwellThrow = 0,
 }) {
-  if (!throws.length || !handSequence.length || beatDuration <= 0) {
-    throw new Error('The event generator requires a pattern, hands, and positive beat duration')
+  const handCount = handSequence.type === 'labeled'
+    ? handSequence.entries.length
+    : handSequence.hands.length
+  if (!rows.length || !period || !handCount || beatDuration <= 0) {
+    throw new Error('The event generator requires MHN rows, hands, and positive beat duration')
   }
   if (
     !Number.isFinite(dwellCatch) ||
@@ -66,46 +85,59 @@ export function createEventGenerator({
   ) {
     throw new Error('Catch and throw dwell times must be non-negative finite numbers')
   }
-  for (const height of throws) {
-    if (height > 0 && height <= dwellCatch + dwellThrow) {
-      throw new Error(
-        `Throw height ${height} leaves no flight time with these dwell values`,
+  for (const row of rows) {
+    for (const entry of row.throws) {
+      const hasThrownPhase = entry && (
+        !entry.holdPhases?.length ||
+        entry.holdPhases.some(isHold => !isHold)
       )
+      if (
+        hasThrownPhase &&
+        entry.height > 0 &&
+        entry.height <= dwellCatch + dwellThrow
+      ) {
+        throw new Error(
+          `Throw height ${entry.height} leaves no flight time with these dwell values`,
+        )
+      }
     }
   }
-  const heldByHand = Object.fromEntries(handSequence.map(hand => [hand, []]))
+
+  const heldByHand = new Map()
   const catchesByBeat = new Map()
   const preparationDuration = beatDuration * preparationFraction
+  const motionScale = Math.max(1, dwellThrow)
+  const throwPreparationDuration = preparationDuration * motionScale
   let nextBeat = 0
   let allocatedBalls = 0
+
+  function heldBallsFor(juggler, hand) {
+    const key = handKey(juggler, hand)
+    let heldBalls = heldByHand.get(key)
+    if (!heldBalls) {
+      heldBalls = []
+      heldByHand.set(key, heldBalls)
+    }
+    return heldBalls
+  }
 
   function generateNextBeat() {
     const beat = nextBeat++
     const patternTime = beat * beatDuration
     const throwTime = patternTime + dwellThrow * beatDuration
-    const height = throws[beat % throws.length]
-    const sourceHand = handSequence[beat % handSequence.length]
     const events = []
-
-    if (height > 0 && throwTime >= preparationDuration) {
-      events.push({
-        type: 'prepare',
-        time: throwTime - preparationDuration,
-        beat,
-        hand: sourceHand,
-        height,
-      })
-    }
 
     const arrivals = catchesByBeat.get(beat) || []
     catchesByBeat.delete(beat)
     for (const arrival of arrivals) {
-      heldByHand[arrival.hand].push(arrival.ballId)
+      heldBallsFor(arrival.juggler, arrival.hand).push(arrival.ballId)
       if (arrival.time >= preparationDuration) {
         events.push({
           type: 'prepareCatch',
           time: arrival.time - preparationDuration,
+          duration: preparationDuration,
           beat,
+          juggler: arrival.juggler,
           hand: arrival.hand,
           ballId: arrival.ballId,
           height: arrival.height,
@@ -115,30 +147,97 @@ export function createEventGenerator({
         type: 'catch',
         time: arrival.time,
         beat,
+        juggler: arrival.juggler,
         hand: arrival.hand,
         ballId: arrival.ballId,
         position: [...arrival.position],
       })
     }
 
-    if (height > 0) {
-      const source = SIDE_NAMES[sourceHand]
-      let ballId = heldByHand[sourceHand].pop()
+    for (const row of rows) {
+      const entry = row.throws[beat % period]
+      if (!entry) continue
+
+      const source = handSequence.type === 'labeled'
+        ? handSequenceEntry(handSequence, beat)
+        : {
+            juggler: row.juggler,
+            hand: handForLabel(row.hand, handSequence, beat),
+          }
+      const sourceHand = source.hand
+      const landingBeat = beat + entry.height
+      const destination = handSequence.type === 'labeled'
+        ? handSequenceEntry(handSequence, landingBeat)
+        : {
+            juggler: entry.targetJuggler,
+            hand: handForLabel(entry.targetHand, handSequence, landingBeat),
+          }
+      const landingHand = destination.hand
+      const isHold = entry.holdPhases?.[beat % entry.holdPhases.length] ?? false
+
+      if (isHold) {
+        const heldBalls = heldBallsFor(source.juggler, sourceHand)
+        let ballId = heldBalls[heldBalls.length - 1]
+        let spawn = false
+        if (ballId === undefined) {
+          if (allocatedBalls >= ballCount) {
+            throw new Error(
+              `No ball is available to hold in ${source.juggler}${sourceHand} at beat ${beat + 1}`,
+            )
+          }
+          ballId = allocatedBalls++
+          heldBalls.push(ballId)
+          spawn = true
+        }
+        events.push({
+          type: 'hold',
+          time: patternTime,
+          beat,
+          juggler: source.juggler,
+          hand: sourceHand,
+          ballId,
+          spawn,
+        })
+        continue
+      }
+
+      if (entry.height > 0 && throwTime >= throwPreparationDuration) {
+        events.push({
+          type: 'prepare',
+          time: throwTime - throwPreparationDuration,
+          duration: throwPreparationDuration,
+          beat,
+          juggler: source.juggler,
+          hand: sourceHand,
+          height: entry.height,
+        })
+      }
+
+      if (entry.height === 0) continue
+
+      const sourceKey = handKey(source.juggler, sourceHand)
+      const heldBalls = heldBallsFor(source.juggler, sourceHand)
+      let ballId = heldBalls.pop()
+      if (heldBalls.length === 0) heldByHand.delete(sourceKey)
       let spawn = false
       if (ballId === undefined) {
         if (allocatedBalls >= ballCount) {
-          throw new Error(`No ball is available for the throw at beat ${beat + 1}`)
+          throw new Error(
+            `No ball is available for the throw from ${source.juggler}${sourceHand} at beat ${beat + 1}`,
+          )
         }
         ballId = allocatedBalls++
         spawn = true
       }
 
-      const landingBeat = beat + height
-      const landingHand = handSequence[landingBeat % handSequence.length]
-      const destination = SIDE_NAMES[landingHand]
-      const from = positionForBeat(launchPositions, source, beat)
-      const to = positionForBeat(catchPositions, destination, landingBeat)
-      const flightTime = (height - dwellCatch - dwellThrow) * beatDuration
+      const from = positionForBeat(launchPositions, source.juggler, sourceHand, beat)
+      const to = positionForBeat(
+        catchPositions,
+        destination.juggler,
+        landingHand,
+        landingBeat,
+      )
+      const flightTime = (entry.height - dwellCatch - dwellThrow) * beatDuration
       const catchTime = (landingBeat - dwellCatch) * beatDuration
       const velocity = {
         x: (to[0] - from[0]) / flightTime,
@@ -150,10 +249,13 @@ export function createEventGenerator({
         type: 'throw',
         time: throwTime,
         beat,
+        juggler: source.juggler,
         hand: sourceHand,
+        landingJuggler: destination.juggler,
         landingHand,
         landingBeat,
-        height,
+        height: entry.height,
+        motionScale,
         ballId,
         spawn,
         from,
@@ -163,11 +265,18 @@ export function createEventGenerator({
       })
 
       const arrivalsAtLanding = catchesByBeat.get(landingBeat) || []
-      arrivalsAtLanding.push({ ballId, hand: landingHand, height, position: to, time: catchTime })
+      arrivalsAtLanding.push({
+        ballId,
+        juggler: destination.juggler,
+        hand: landingHand,
+        height: entry.height,
+        position: to,
+        time: catchTime,
+      })
       catchesByBeat.set(landingBeat, arrivalsAtLanding)
     }
 
-    const priority = { catch: 0, prepare: 1, prepareCatch: 1, throw: 2 }
+    const priority = { catch: 0, hold: 1, prepare: 2, prepareCatch: 2, throw: 3 }
     return events.sort((a, b) => a.time - b.time || priority[a.type] - priority[b.type])
   }
 

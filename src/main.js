@@ -6,6 +6,8 @@ import { loadVrm } from './avatar/vrm-loader.js'
 import { AnimationEngine } from './animation/animation-engine.js'
 import { createPhysicsWorld } from './physics/rapier-world.js'
 import { normalizePattern, parseHandSequence } from './notation/mhn.js'
+import { resolveJugglerPositions } from './scene/juggler-layout.js'
+import { createColorPalette } from './visual/color-palette.js'
 import { BALL_RADIUS } from './constants.js'
 
 const canvas = document.querySelector('#scene')
@@ -13,11 +15,13 @@ const form = document.querySelector('#pattern-form')
 const patternSummary = document.querySelector('#pattern-summary')
 const patternInput = document.querySelector('#pattern')
 const handsInput = document.querySelector('#hands')
+const throwHoldsInput = document.querySelector('#throw-holds')
 const forearmYawInput = document.querySelector('#forearm-yaw')
 const beatInput = document.querySelector('#beat-duration')
 const dwellCatchInput = document.querySelector('#dwell-catch')
 const dwellThrowInput = document.querySelector('#dwell-throw')
 const status = document.querySelector('#status')
+const playButton = form.querySelector('button[type="submit"]')
 
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true })
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
@@ -42,25 +46,11 @@ keyLight.position.set(-4, 7, 5)
 keyLight.castShadow = true
 scene.add(keyLight)
 
-const avatar = createDefaultHumanoid()
-scene.add(avatar.root)
-const animation = new AnimationEngine(avatar)
 const queryParams = new URLSearchParams(location.search)
 const mhnParam = queryParams.get('mhn')
 if (mhnParam !== null) patternInput.value = mhnParam
 const vrmUrl = queryParams.get('vrm')
-if (vrmUrl) {
-  try {
-    const vrm = await loadVrm(vrmUrl)
-    scene.remove(avatar.root)
-    scene.add(vrm.scene)
-    avatar.root = vrm.scene
-    attachVrmToHumanoid(vrm, avatar)
-  } catch (error) {
-    console.error(error)
-    status.textContent = 'Could not load VRM; using the default humanoid.'
-  }
-}
+const jugglerPositionsParam = queryParams.get('juggler_positions')
 
 const physics = await createPhysicsWorld(scene)
 const sideNames = { R: 'right', L: 'left' }
@@ -70,6 +60,10 @@ const followThroughFraction = 0.2
 const returnFraction = 0.25
 const neutralPose = { flex: -Math.PI / 2, yaw: 0 }
 let forearmYaw = [Math.PI / 9, -Math.PI / 9]
+let avatarContexts = new Map()
+let avatarRequestId = 0
+let activeJugglerPositions = {}
+let ballColors = []
 
 function insideLowPose(hand, beat = 0) {
   return { flex: -0.68, yaw: forearmYaw[beat % forearmYaw.length] }
@@ -121,94 +115,237 @@ function smoothstep(amount) {
   return amount * amount * (3 - 2 * amount)
 }
 
-const currentPoses = { R: copyPose(neutralPose), L: copyPose(neutralPose) }
-const armMotions = { R: [], L: [] }
-for (const hand of ['R', 'L']) {
-  animation.setArmPose(sideNames[hand], currentPoses[hand])
+function createJugglerLabel(name) {
+  const labelCanvas = document.createElement('canvas')
+  labelCanvas.width = 256
+  labelCanvas.height = 96
+  const context = labelCanvas.getContext('2d')
+  context.fillStyle = '#101522'
+  context.fillRect(0, 0, labelCanvas.width, labelCanvas.height)
+  context.strokeStyle = '#e7bd75'
+  context.lineWidth = 6
+  context.strokeRect(3, 3, labelCanvas.width - 6, labelCanvas.height - 6)
+  context.fillStyle = '#f3eadb'
+  context.font = 'bold 56px system-ui'
+  context.textAlign = 'center'
+  context.textBaseline = 'middle'
+  context.fillText(name, labelCanvas.width / 2, labelCanvas.height / 2)
+
+  const texture = new THREE.CanvasTexture(labelCanvas)
+  texture.colorSpace = THREE.SRGBColorSpace
+  const sprite = new THREE.Sprite(new THREE.SpriteMaterial({
+    map: texture,
+    depthTest: false,
+    transparent: true,
+  }))
+  sprite.position.set(0, 3.15, 0)
+  sprite.scale.set(Math.max(0.55, name.length * 0.22), 0.22, 1)
+  return sprite
 }
 
-function getHandPosition(hand) {
-  const bone = avatar.bones[`${sideNames[hand]}Hand`]
-  if (!bone) throw new Error(`The avatar is missing its ${hand} hand bone`)
-  avatar.root.updateMatrixWorld(true)
+function disposeObjectTree(root) {
+  const geometries = new Set()
+  const materials = new Set()
+  const textures = new Set()
+  root.traverse(object => {
+    if (object.geometry) geometries.add(object.geometry)
+    const objectMaterials = Array.isArray(object.material)
+      ? object.material
+      : [object.material]
+    for (const material of objectMaterials) {
+      if (!material) continue
+      materials.add(material)
+      for (const value of Object.values(material)) {
+        if (value?.isTexture) textures.add(value)
+      }
+    }
+  })
+  for (const geometry of geometries) geometry.dispose()
+  for (const material of materials) material.dispose()
+  for (const texture of textures) texture.dispose()
+}
+
+function clearAvatarContexts() {
+  for (const context of avatarContexts.values()) {
+    scene.remove(context.root)
+    disposeObjectTree(context.root)
+  }
+  avatarContexts.clear()
+}
+
+function getHandPosition(juggler, hand) {
+  const context = avatarContexts.get(juggler)
+  if (!context) throw new Error(`No avatar is available for juggler ${juggler}`)
+  const bone = context.avatar.bones[`${sideNames[hand]}Hand`]
+  if (!bone) throw new Error(`Juggler ${juggler} is missing its ${hand} hand bone`)
+  context.root.updateMatrixWorld(true)
   return bone.getWorldPosition(new THREE.Vector3())
 }
 
 function sampleHandAnchors() {
-  const launch = { right: [], left: [] }
-  const catchPositions = { right: [], left: [] }
-  for (let yawIndex = 0; yawIndex < forearmYaw.length; yawIndex++) {
-    for (const hand of ['R', 'L']) {
-      animation.setArmPose(sideNames[hand], outsideCatchPose(hand, yawIndex))
-      avatar.root.updateMatrixWorld(true)
-      catchPositions[sideNames[hand]][yawIndex] = getHandPosition(hand).toArray()
+  const launchPositions = {}
+  const catchPositions = {}
+  for (const [juggler, context] of avatarContexts) {
+    launchPositions[juggler] = { right: [], left: [] }
+    catchPositions[juggler] = { right: [], left: [] }
+    for (let yawIndex = 0; yawIndex < forearmYaw.length; yawIndex++) {
+      for (const hand of ['R', 'L']) {
+        const side = sideNames[hand]
+        context.animation.setArmPose(side, outsideCatchPose(hand, yawIndex))
+        context.root.updateMatrixWorld(true)
+        catchPositions[juggler][side][yawIndex] = getHandPosition(juggler, hand).toArray()
 
-      animation.setArmPose(sideNames[hand], insideLowPose(hand, yawIndex))
-      avatar.root.updateMatrixWorld(true)
-      launch[sideNames[hand]][yawIndex] = getHandPosition(hand).toArray()
+        context.animation.setArmPose(side, insideLowPose(hand, yawIndex))
+        context.root.updateMatrixWorld(true)
+        launchPositions[juggler][side][yawIndex] = getHandPosition(juggler, hand).toArray()
+      }
     }
+    for (const hand of ['R', 'L']) {
+      context.animation.setArmPose(sideNames[hand], outsideCatchPose(hand))
+      context.currentPoses[hand] = outsideCatchPose(hand)
+    }
+    context.root.updateMatrixWorld(true)
   }
-  for (const hand of ['R', 'L']) {
-    animation.setArmPose(sideNames[hand], outsideCatchPose(hand))
-  }
-  avatar.root.updateMatrixWorld(true)
-  currentPoses.R = outsideCatchPose('R')
-  currentPoses.L = outsideCatchPose('L')
-  return { launchPositions: launch, catchPositions }
+  return { launchPositions, catchPositions }
 }
 
-function updateArmMotion(hand, time) {
-  const motions = armMotions[hand]
+function fitCamera(jugglerPositions) {
+  const positions = Object.values(jugglerPositions)
+  const center = positions.reduce((sum, placement) => ({
+    x: sum.x + placement.position[0] / positions.length,
+    y: sum.y + placement.position[1] / positions.length,
+    z: sum.z + placement.position[2] / positions.length,
+  }), { x: 0, y: 0, z: 0 })
+  const spread = Math.max(...positions.map(placement => Math.hypot(
+    placement.position[0] - center.x,
+    placement.position[2] - center.z,
+  )))
+  controls.target.set(center.x, center.y + 1.6, center.z)
+  if (positions.length === 1) {
+    camera.position.set(center.x, center.y + 3.6, center.z + 10)
+    return
+  }
+
+  const horizontalHalfFov = Math.atan(
+    Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2) * camera.aspect,
+  )
+  const distance = Math.max(10, (spread + 1.5) / Math.tan(horizontalHalfFov) * 1.12)
+  camera.position.set(
+    center.x,
+    center.y + 1.6 + distance * Math.tan(THREE.MathUtils.degToRad(30)),
+    center.z + distance,
+  )
+}
+
+async function createAvatarContexts(jugglers, jugglerPositions, requestId) {
+  clearAvatarContexts()
+  activeJugglerPositions = jugglerPositions
+  const contexts = new Map()
+  const shirtColors = createColorPalette(jugglers.length, 0.68, 0.44)
+  jugglers.forEach((juggler, index) => {
+    const avatar = createDefaultHumanoid(shirtColors[index])
+    const root = new THREE.Group()
+    const placement = jugglerPositions[juggler]
+    root.position.fromArray(placement.position)
+    root.rotation.y = placement.yaw
+    root.add(avatar.root)
+    root.add(createJugglerLabel(juggler))
+    const context = {
+      avatar,
+      root,
+      animation: new AnimationEngine(avatar),
+      currentPoses: { R: copyPose(neutralPose), L: copyPose(neutralPose) },
+      armMotions: { R: [], L: [] },
+    }
+    for (const hand of ['R', 'L']) {
+      context.animation.setArmPose(sideNames[hand], context.currentPoses[hand])
+    }
+    scene.add(root)
+    contexts.set(juggler, context)
+  })
+  avatarContexts = contexts
+
+  if (vrmUrl) {
+    try {
+      const vrms = await Promise.all(jugglers.map(() => loadVrm(vrmUrl)))
+      if (requestId !== avatarRequestId) return null
+      jugglers.forEach((juggler, index) => {
+        const context = avatarContexts.get(juggler)
+        const previousRoot = context.avatar.root
+        context.root.remove(previousRoot)
+        disposeObjectTree(previousRoot)
+        context.avatar.root = vrms[index].scene
+        context.root.add(context.avatar.root)
+        attachVrmToHumanoid(vrms[index], context.avatar)
+      })
+    } catch (error) {
+      console.error(error)
+      status.textContent = 'Could not load VRM; using the default humanoids.'
+    }
+  }
+
+  if (requestId !== avatarRequestId) return null
+  fitCamera(jugglerPositions)
+  return sampleHandAnchors()
+}
+
+function updateArmMotion(juggler, hand, time) {
+  const context = avatarContexts.get(juggler)
+  if (!context) throw new Error(`No avatar is available for juggler ${juggler}`)
+  const motions = context.armMotions[hand]
   while (motions.length > 0) {
     const motion = motions[0]
     if (time < motion.start) break
     const amount = THREE.MathUtils.clamp((time - motion.start) / motion.duration, 0, 1)
-    currentPoses[hand] = interpolatePose(motion.from, motion.to, smoothstep(amount))
+    context.currentPoses[hand] = interpolatePose(motion.from, motion.to, smoothstep(amount))
     if (amount < 1) break
-    currentPoses[hand] = copyPose(motion.to)
+    context.currentPoses[hand] = copyPose(motion.to)
     motions.shift()
   }
-  animation.setArmPose(sideNames[hand], currentPoses[hand])
+  context.animation.setArmPose(sideNames[hand], context.currentPoses[hand])
 }
 
 function schedulePreparation(event, beatDuration) {
-  const hand = event.hand
-  updateArmMotion(hand, event.time)
-  armMotions[hand] = [{
-    from: copyPose(currentPoses[hand]),
+  const { juggler, hand } = event
+  const context = avatarContexts.get(juggler)
+  updateArmMotion(juggler, hand, event.time)
+  context.armMotions[hand] = [{
+    from: copyPose(context.currentPoses[hand]),
     to: throwPose(hand, event.beat),
     start: event.time,
-    duration: beatDuration * preparationFraction,
+    duration: event.duration ?? beatDuration * preparationFraction,
   }]
 }
 
 function scheduleCatchPreparation(event, beatDuration) {
-  const hand = event.hand
-  updateArmMotion(hand, event.time)
-  armMotions[hand] = [{
-    from: copyPose(currentPoses[hand]),
+  const { juggler, hand } = event
+  const context = avatarContexts.get(juggler)
+  updateArmMotion(juggler, hand, event.time)
+  context.armMotions[hand] = [{
+    from: copyPose(context.currentPoses[hand]),
     to: catchPose(hand, event.beat),
     start: event.time,
-    duration: beatDuration * preparationFraction,
+    duration: event.duration ?? beatDuration * preparationFraction,
   }]
 }
 
 function scheduleThrowMotion(event, beatDuration) {
-  const hand = event.hand
-  updateArmMotion(hand, event.time)
+  const { juggler, hand } = event
+  const context = avatarContexts.get(juggler)
+  updateArmMotion(juggler, hand, event.time)
   const high = throwFinishPose(hand, event.beat)
-  armMotions[hand] = [
+  context.armMotions[hand] = [
     {
-      from: copyPose(currentPoses[hand]),
+      from: copyPose(context.currentPoses[hand]),
       to: high,
       start: event.time,
-      duration: beatDuration * followThroughFraction,
+      duration: beatDuration * followThroughFraction * (event.motionScale ?? 1),
     },
     {
       from: high,
       to: catchPose(hand, event.beat),
-      start: event.time + beatDuration * followThroughFraction,
-      duration: beatDuration * returnFraction,
+      start: event.time + beatDuration * followThroughFraction * (event.motionScale ?? 1),
+      duration: beatDuration * returnFraction * (event.motionScale ?? 1),
     },
   ]
 }
@@ -226,6 +363,10 @@ let ready = false
 let lastAdvanceSentAt = 0
 let playStatus = ''
 const fixedTimestep = 1 / 60
+
+function handKey(juggler, hand) {
+  return `${juggler}:${hand}`
+}
 
 function clearPlayback() {
   if (worker) worker.terminate()
@@ -245,16 +386,30 @@ function clearPlayback() {
   ready = false
   collisionError = undefined
   playStatus = ''
-  for (const hand of ['R', 'L']) armMotions[hand] = []
+  for (const context of avatarContexts.values()) {
+    for (const hand of ['R', 'L']) context.armMotions[hand] = []
+  }
 }
 
-function startPattern(event) {
+function describePattern(pattern) {
+  return pattern.rows
+    .map(row => `${row.label}: ${row.throws.map(entry => entry ? `${entry.target}${entry.height}` : '0').join(', ')}`)
+    .join(' / ')
+}
+
+async function startPattern(event) {
   event?.preventDefault()
+  const requestId = ++avatarRequestId
   clearPlayback()
 
   try {
-    const pattern = normalizePattern(patternInput.value)
     const handSequence = parseHandSequence(handsInput.value)
+    const throwHolds = throwHoldsInput.checked
+    const pattern = normalizePattern(patternInput.value, handSequence, { throwHolds })
+    const jugglerPositions = resolveJugglerPositions(
+      jugglerPositionsParam,
+      pattern.jugglers,
+    )
     forearmYaw = parseForearmYaw(forearmYawInput.value)
     const beatDuration = Number(beatInput.value)
     const dwellCatch = Number(dwellCatchInput.value)
@@ -270,9 +425,15 @@ function startPattern(event) {
     }
 
     settings = { pattern, handSequence, beatDuration, dwellCatch, dwellThrow }
-    playStatus = `Playing ${pattern.throws.join(', ')} · ${pattern.ballCount} balls · ${beatDuration.toFixed(2)} s/beat · dwell [${dwellCatch}, ${dwellThrow}]`
-    patternSummary.textContent = `Pattern ${pattern.throws.join(', ')} · ${pattern.ballCount} balls · dwell [${dwellCatch}, ${dwellThrow}]`
-    const anchors = sampleHandAnchors()
+    ballColors = createColorPalette(pattern.ballCount, 0.82, 0.58)
+    const description = describePattern(pattern)
+    playStatus = `Playing ${description} · ${pattern.ballCount} balls · ${beatDuration.toFixed(2)} s/beat · dwell [${dwellCatch}, ${dwellThrow}]`
+    patternSummary.textContent = `${pattern.jugglers.join(', ')} · ${pattern.ballCount} balls · dwell [${dwellCatch}, ${dwellThrow}]`
+    status.textContent = `Preparing ${pattern.jugglers.length} juggler${pattern.jugglers.length === 1 ? '' : 's'}...`
+    playButton.disabled = true
+    const anchors = await createAvatarContexts(pattern.jugglers, jugglerPositions, requestId)
+    if (requestId !== avatarRequestId) return
+
     worker = new Worker(new URL('./scheduler/precalculation.worker.js', import.meta.url), {
       type: 'module',
     })
@@ -290,16 +451,20 @@ function startPattern(event) {
         if (!collisionError) status.textContent = playStatus
       } else if (message.type === 'error') {
         ready = false
-        status.textContent = `Precalculation failed: ${message.message}`
+        status.textContent = `Precalculation failed: ${message.message || 'Worker reported an unspecified error'}`
       }
     }
     worker.onerror = error => {
       ready = false
-      status.textContent = `Precalculation worker failed: ${error.message}`
+      const message = error.message || error.error?.message || 'Unreported worker exception'
+      const location = error.filename ? ` (${error.filename}:${error.lineno || 0})` : ''
+      console.error('Precalculation worker failed', error.error || error)
+      status.textContent = `Precalculation worker failed: ${message}${location}`
     }
     worker.postMessage({
       type: 'init',
-      throws: pattern.throws,
+      rows: pattern.rows,
+      period: pattern.period,
       ballCount: pattern.ballCount,
       handSequence,
       beatDuration,
@@ -312,6 +477,8 @@ function startPattern(event) {
     status.textContent = `Precalculating ${pattern.period * 10} beats...`
   } catch (error) {
     status.textContent = error.message
+  } finally {
+    if (requestId === avatarRequestId) playButton.disabled = false
   }
 }
 
@@ -332,23 +499,48 @@ function applyEvent(event) {
     ball.body.setTranslation({ x: event.position[0], y: event.position[1], z: event.position[2] }, true)
     ball.body.setGravityScale(0, true)
     ball.body.setLinvel({ x: 0, y: 0, z: 0 }, true)
-    const held = heldByHand.get(event.hand) || new Set()
+    const key = handKey(event.juggler, event.hand)
+    const held = heldByHand.get(key) || new Set()
     held.add(event.ballId)
-    heldByHand.set(event.hand, held)
+    heldByHand.set(key, held)
+    return
+  }
+
+  if (event.type === 'hold') {
+    let ball = balls.get(event.ballId)
+    if (event.spawn) {
+      const color = ballColors[event.ballId]
+      if (!color) throw new Error(`No color is available for ball ${event.ballId}`)
+      ball = physics.createBall(getHandPosition(event.juggler, event.hand), BALL_RADIUS, color)
+      balls.set(event.ballId, ball)
+      ballIdsByColliderHandle.set(ball.colliderHandle, event.ballId)
+    }
+    if (!ball) throw new Error(`Hold event refers to unknown ball ${event.ballId}`)
+    const key = handKey(event.juggler, event.hand)
+    const held = heldByHand.get(key) || new Set()
+    held.add(event.ballId)
+    heldByHand.set(key, held)
+    ball.body.setTranslation(getHandPosition(event.juggler, event.hand), true)
+    ball.body.setGravityScale(0, true)
+    ball.body.setLinvel({ x: 0, y: 0, z: 0 }, true)
+    ball.body.setAngvel({ x: 0, y: 0, z: 0 }, true)
     return
   }
 
   if (event.type === 'throw') {
     let ball = balls.get(event.ballId)
     if (event.spawn) {
-      ball = physics.createBall(new THREE.Vector3(...event.from), BALL_RADIUS)
+      const color = ballColors[event.ballId]
+      if (!color) throw new Error(`No color is available for ball ${event.ballId}`)
+      ball = physics.createBall(new THREE.Vector3(...event.from), BALL_RADIUS, color)
       balls.set(event.ballId, ball)
       ballIdsByColliderHandle.set(ball.colliderHandle, event.ballId)
     }
     if (!ball) throw new Error(`Throw event refers to unknown ball ${event.ballId}`)
-    const held = heldByHand.get(event.hand)
+    const key = handKey(event.juggler, event.hand)
+    const held = heldByHand.get(key)
     held?.delete(event.ballId)
-    if (held?.size === 0) heldByHand.delete(event.hand)
+    if (held?.size === 0) heldByHand.delete(key)
 
     ball.body.setTranslation({ x: event.from[0], y: event.from[1], z: event.from[2] }, true)
     ball.body.setGravityScale(1, true)
@@ -359,8 +551,9 @@ function applyEvent(event) {
 }
 
 function updateHeldBalls() {
-  for (const [hand, ballIds] of heldByHand) {
-    const position = getHandPosition(hand)
+  for (const [key, ballIds] of heldByHand) {
+    const [juggler, hand] = key.split(':')
+    const position = getHandPosition(juggler, hand)
     for (const ballId of ballIds) {
       const ball = balls.get(ballId)
       if (!ball) continue
@@ -374,7 +567,9 @@ function advanceSimulation(targetTime) {
     while (events.length > 0 && events[0].time <= simulationTime + 1e-9) {
       applyEvent(events.shift())
     }
-    for (const hand of ['R', 'L']) updateArmMotion(hand, simulationTime)
+    for (const juggler of avatarContexts.keys()) {
+      for (const hand of ['R', 'L']) updateArmMotion(juggler, hand, simulationTime)
+    }
     updateHeldBalls()
 
     const nextEventTime = events.length > 0 ? events[0].time : Infinity
@@ -404,7 +599,9 @@ function advanceSimulation(targetTime) {
   while (events.length > 0 && events[0].time <= simulationTime + 1e-9) {
     applyEvent(events.shift())
   }
-  for (const hand of ['R', 'L']) updateArmMotion(hand, simulationTime)
+  for (const juggler of avatarContexts.keys()) {
+    for (const hand of ['R', 'L']) updateArmMotion(juggler, hand, simulationTime)
+  }
   updateHeldBalls()
 }
 
@@ -452,6 +649,7 @@ window.addEventListener('resize', () => {
   camera.aspect = window.innerWidth / window.innerHeight
   camera.updateProjectionMatrix()
   renderer.setSize(window.innerWidth, window.innerHeight)
+  if (Object.keys(activeJugglerPositions).length) fitCamera(activeJugglerPositions)
 })
 
 startPattern()
