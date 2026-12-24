@@ -47,14 +47,22 @@ test('orders numbered jugglers by index instead of hand-sequence order', () => {
 
 test('uses complete custom positions keyed by juggler label', () => {
   const positions = resolveJugglerPositions(JSON.stringify({
-    A: { position: [-1.75, 0, 0], yawDegrees: 90 },
-    B: { position: [1.75, 0, 0], yawDegrees: -90 },
+    A: { position: [-1.75, 0, 0], facing: [1, 0, 0] },
+    B: { position: [1.75, 0, 0], facing: [-1, 0, 0] },
   }), ['A', 'B'])
 
   assert.deepEqual(positions.A.position, [-1.75, 0, 0])
   assert.deepEqual(positions.B.position, [1.75, 0, 0])
   assert.ok(Math.abs(positions.A.yaw - Math.PI / 2) < 1e-9)
   assert.ok(Math.abs(positions.B.yaw + Math.PI / 2) < 1e-9)
+})
+
+test('supports yawDegrees as an alternative custom facing option', () => {
+  const positions = resolveJugglerPositions(JSON.stringify({
+    A: { position: [-1.75, 0, 0], yawDegrees: 90 },
+  }), ['A'])
+
+  assert.ok(Math.abs(positions.A.yaw - Math.PI / 2) < 1e-9)
 })
 
 test('rejects invalid, missing, and unknown custom juggler positions', () => {
@@ -65,6 +73,17 @@ test('rejects invalid, missing, and unknown custom juggler positions', () => {
   assert.throws(
     () => resolveJugglerPositions('{"A":{"position":[0,0],"yawDegrees":0}}', ['A']),
     /position \[x, y, z\]/,
+  )
+  assert.throws(
+    () => resolveJugglerPositions('{"A":{"position":[0,0,0],"facing":[0,0,0]}}', ['A']),
+    /horizontal direction/,
+  )
+  assert.throws(
+    () => resolveJugglerPositions(
+      '{"A":{"position":[0,0,0],"facing":[1,0,0],"yawDegrees":0}}',
+      ['A'],
+    ),
+    /exactly one/,
   )
   assert.throws(
     () => resolveJugglerPositions('{"A":{"position":[0,0,0],"yawDegrees":0}}', ['A', 'B']),

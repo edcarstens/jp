@@ -1,6 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { normalizePattern, parseHandSequence } from '../src/notation/mhn.js'
+import {
+  normalizePattern,
+  parseHandSequence,
+  parseRolePermutations,
+} from '../src/notation/mhn.js'
 import {
   createEventGenerator,
   getLookaheadBeatLimit,
@@ -31,7 +35,9 @@ function createGenerator(pattern, options = {}) {
     rows: pattern.rows,
     period: pattern.period,
     ballCount: pattern.ballCount,
-    handSequence: parseHandSequence('R,L'),
+    handSequence: options.handSequence ?? parseHandSequence(
+      pattern.rows.map(row => [row.label, 'R', 'L']),
+    ),
     beatDuration: 0.5,
     ...createPositions(pattern.jugglers),
     ...options,
@@ -116,27 +122,110 @@ test('rejects malformed rows, source conflicts, and invalid landing patterns', (
 })
 
 test('parses alternating and labeled hand sequences', () => {
-  assert.deepEqual(parseHandSequence('R,L'), { type: 'alternating', hands: ['R', 'L'] })
-  assert.deepEqual(parseHandSequence('[L,R]'), { type: 'alternating', hands: ['L', 'R'] })
-  assert.deepEqual(parseHandSequence('A0R,A1L,A2R'), {
-    type: 'labeled',
-    entries: [
-      { juggler: 'A0', hand: 'R' },
-      { juggler: 'A1', hand: 'L' },
-      { juggler: 'A2', hand: 'R' },
+  assert.deepEqual(parseHandSequence('[[A, R, L], [B, L, R]]'), {
+    type: 'rows',
+    rows: [
+      {
+        label: 'A',
+        juggler: 'A',
+        hand: null,
+        entries: [
+          { juggler: null, hand: 'R' },
+          { juggler: null, hand: 'L' },
+        ],
+      },
+      {
+        label: 'B',
+        juggler: 'B',
+        hand: null,
+        entries: [
+          { juggler: null, hand: 'L' },
+          { juggler: null, hand: 'R' },
+        ],
+      },
     ],
   })
-  assert.throws(() => parseHandSequence('R,R'), /alternating/)
+  assert.deepEqual(parseHandSequence('[[A, A0R, A1L, A2R]]').rows[0].entries, [
+    { juggler: 'A0', hand: 'R' },
+    { juggler: 'A1', hand: 'L' },
+    { juggler: 'A2', hand: 'R' },
+  ])
+  assert.throws(() => parseHandSequence('R,L'), /hand sequence rows/)
+})
+
+test('parses bare and bracketed role permutations', () => {
+  assert.deepEqual(parseRolePermutations('B,C,A'), ['B', 'C', 'A'])
+  assert.deepEqual(parseRolePermutations('[B,C,A]'), ['B', 'C', 'A'])
+  assert.deepEqual(parseRolePermutations('["B","C","A"]'), ['B', 'C', 'A'])
+  assert.throws(() => parseRolePermutations('[B, C!]'), /juggler labels/)
 })
 
 test('uses the configured sequence for unsuffixed source and destination labels', () => {
-  const handSequence = parseHandSequence('L,R')
+  const handSequence = parseHandSequence('[[A, L, R]]')
   const pattern = normalizePattern('[[A, A3]]', handSequence)
   const generator = createGenerator(pattern, { handSequence })
   const firstThrow = generator.generateNextBeat().find(event => event.type === 'throw')
 
   assert.equal(firstThrow.hand, 'L')
   assert.equal(firstThrow.landingHand, 'R')
+})
+
+test('supports a different hand sequence for each MHN row', () => {
+  const handSequence = parseHandSequence('[[A, R, L], [B, L, R]]')
+  const pattern = normalizePattern('[[A, B3], [B, A3]]', handSequence)
+  const generator = createGenerator(pattern, { handSequence })
+  const firstThrows = generator.generateNextBeat()
+    .filter(event => event.type === 'throw')
+
+  assert.deepEqual(
+    firstThrows.map(event => [event.juggler, event.hand, event.landingJuggler, event.landingHand]),
+    [
+      ['A', 'R', 'B', 'R'],
+      ['B', 'L', 'A', 'L'],
+    ],
+  )
+})
+
+test('applies role permutations before each new MHN period', () => {
+  const handSequence = parseHandSequence('[[A, R, L], [B, R, L], [C, R, L]]')
+  const rolePermutation = ['B', 'C', 'A']
+  const pattern = normalizePattern(
+    '[[A, B3, 3, C3, 3],[B, A3, 3, 3, 3],[C, 3, 3, A3, 3]]',
+    handSequence,
+    { rolePermutation },
+  )
+  const generator = createGenerator(pattern, { handSequence, rolePermutation })
+  const feederByPeriod = []
+  for (let beat = 0; beat < 12; beat++) {
+    const throws = generator.generateNextBeat().filter(event => event.type === 'throw')
+    if (beat % pattern.period === 0) {
+      feederByPeriod.push([...new Set(throws.map(event => event.juggler))])
+    }
+  }
+
+  assert.deepEqual(feederByPeriod, [['A', 'B', 'C'], ['B', 'C', 'A'], ['C', 'A', 'B']])
+})
+
+test('keeps a source-period role for throws that land near a permutation boundary', () => {
+  const handSequence = parseHandSequence('[[A, R, L], [B, R, L], [C, R, L]]')
+  const rolePermutation = ['B', 'C', 'A']
+  const pattern = normalizePattern(
+    '[[A,B3,3,C3,3,3,3,3,3],[B,A3,3,3,3,3,3,3,3],[C,3,3,A3,3,3,3,3,3]]',
+    handSequence,
+    { rolePermutation },
+  )
+  const generator = createGenerator(pattern, { handSequence, rolePermutation })
+  const firstPeriodThrows = []
+  for (let beat = 0; beat < pattern.period; beat++) {
+    firstPeriodThrows.push(
+      ...generator.generateNextBeat()
+        .filter(event => event.type === 'throw')
+        .filter(event => event.juggler === 'A' && event.landingJuggler === 'A')
+        .map(event => event.beat),
+    )
+  }
+
+  assert.deepEqual(firstPeriodThrows, [1, 3, 4, 5, 6, 7])
 })
 
 test('precalculation spawns balls to the inferred count, then recycles catches', () => {
@@ -210,7 +299,11 @@ test('automatically holds self-returns and can force them to be throws', () => {
   for (let beat = 3; beat < 30; beat++) generator.generateNextBeat()
   assert.equal(generator.allocatedBalls, pattern.ballCount)
 
-  const forcedPattern = normalizePattern('[[A, A4, A2, A3]]', 'R,L', { throwHolds: true })
+  const forcedPattern = normalizePattern(
+    '[[A, A4, A2, A3]]',
+    '[[A, R, L]]',
+    { throwHolds: true },
+  )
   assert.equal(forcedPattern.rows[0].throws[1].holdPhases[1], false)
   const forcedGenerator = createGenerator(forcedPattern)
   const forcedEvents = Array.from({ length: 3 }, () => forcedGenerator.generateNextBeat()).flat()
@@ -223,7 +316,9 @@ test('holds a one-handed 1 and a full labeled hand-sequence return', () => {
   const heldGenerator = createGenerator(oneHanded, { dwellThrow: 1 })
   assert.equal(heldGenerator.generateNextBeat().some(event => event.type === 'throw'), false)
 
-  const handSequence = parseHandSequence('A0R,A1L,A2R,A3L,A4R,A0L,A1R,A2L,A3R,A4L')
+  const handSequence = parseHandSequence(
+    '[[A, A0R, A1L, A2R, A3L, A4R, A0L, A1R, A2L, A3R, A4L]]',
+  )
   const tenHandCycle = normalizePattern('[[A, A10]]', handSequence)
   assert.equal(tenHandCycle.rows[0].throws[0].holdPhases.every(Boolean), true)
 

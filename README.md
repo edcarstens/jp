@@ -19,7 +19,7 @@ Enter rows as a bracketed list. Each row starts with its source label, followed 
 ```
 
 This has two rows for juggler A: left hand (`AL`) and right hand (`AR`). Each row has two beats; a token such as `AR2` means a throw of height 2 to A's right hand. All rows must have the same number of beats. Use `0` for a beat with no throw.
-
+,
 A throw height without a row label sends to the same row it is in. For example, `[[AL, AR2, 3], [AR, 3, AL2]]` is equivalent to `[[AL, AR2, AL3], [AR, AR3, AL2]]`.
 
 Labels ending in `R` or `L` select that juggler's right or left hand. A label without either suffix identifies the juggler and alternates hands according to the default hand-sequence setting. For example, `[[A, B3, A3], [B, A3, B3]]` describes two jugglers, A and B.
@@ -36,14 +36,16 @@ Custom positions can be supplied with the `juggler_positions` URL query paramete
 
 ```json
 {
-  "A": { "position": [-1.75, 0, 0], "yawDegrees": 90 },
-  "B": { "position": [1.75, 0, 0], "yawDegrees": -90 }
+  "A": { "position": [-1.75, 0, 0], "facing": [1, 0, 0] },
+  "B": { "position": [1.75, 0, 0], "facing": [-1, 0, 0] }
 }
 ```
 
-`position` is `[x, y, z]`. `yawDegrees` rotates around the vertical axis: 0 faces world +Z, and positive angles turn toward +X. A custom object must specify every juggler in the pattern and no others; when present, it replaces the default formation.
+`position` is `[x, y, z]`. `facing` is a `[x, y, z]` direction vector; its horizontal x/z components determine where the juggler faces. As an alternative, `yawDegrees` rotates around the vertical axis: 0 faces world +Z, and positive angles turn toward +X. Specify exactly one of `facing` or `yawDegrees`. A custom object must specify every juggler in the pattern and no others; when present, it replaces the default formation.
 
-The default hand sequence is `R,L` and may be reversed to `L,R`. For patterns with multiple hands or jugglers, enter a labeled sequence such as `A0R,A1L,A2R,A3L,A4R,A0L,A1R,A2L,A3R,A4L`. At beat `i`, that selects the source hand; a throw of height `h` lands on sequence entry `(i + h) % sequence length`. MHN row label `A` matches juggler IDs `A0` through `A4`, so a row can describe throws by the whole group while the sequence selects each actor.
+Role permutations can be supplied with the `role_permutations` URL query parameter as bare or quoted juggler labels. For example, `B,C,A` or `[B,C,A]` remaps role A to B, role B to C, and role C to A. Quoted JSON syntax such as `["B","C","A"]` is also accepted. The permutation is applied once at the start of each new MHN period, then repeats indefinitely. A throw at a beat before the next period uses source roles from the current repetition and destination roles from the repetition containing the landing beat.
+
+The hand sequence is a bracketed list of rows, with each row beginning with an MHN row label. For example, `[[A, R, L], [B, L, R]]` gives rows A and B different sequences. A simple hand entry is `R` or `L`. For a group row such as `A`, actor-specific entries can be used: `[[A, A0R, A1L, A2R, A3L, A4R, A0L, A1R, A2L, A3R, A4L]]`. At beat `i`, the sequence row matching that MHN row selects the source hand; a throw of height `h` lands on that destination row's sequence entry `(i + h) % sequence length`. MHN row label `A` matches juggler IDs `A0` through `A4`, so a row can describe throws by the whole group while the sequence selects each actor.
 
 Self-returns are automatically held when that hand has no intervening throw or catch before the scheduled return. Enable **Force throws instead of automatically holding self-returns** (`throwHolds`) to make those returns ballistic throws instead. Holds still count toward the ball count using their original heights. Increasing `dwell_throw` also spreads the throw preparation and follow-through motions over more beats; catch preparation continues to follow the catch timing. Forearm yaw is entered in degrees as a repeating sequence, for example `[0, 35, 10]`; angles apply to consecutive beats and repeat, while each catch pose mirrors that beat's release yaw. The default is `[20, -20]`. One beat defaults to 0.5 seconds and can be changed in the viewer. Dwell controls are measured in beats and default to `[dwell_catch, dwell_throw] = [0, 1]`.
 

@@ -46,6 +46,56 @@ function matchingGroup(juggler, groups) {
     .sort((left, right) => right.length - left.length)[0]
 }
 
+function permutationOrder(permutation, groups) {
+  const mapping = roleMapping(permutation, groups)
+  let order = 1
+  for (const start of groups) {
+    let role = start
+    let cycleLength = 0
+    do {
+      role = mapping[role]
+      cycleLength++
+    } while (role !== start && cycleLength <= groups.length)
+    order = leastCommonMultiple(order, cycleLength)
+  }
+  return order
+}
+
+function normalizeRolePermutation(permutation, groups) {
+  if (permutation === undefined || permutation === null) return null
+  if (!Array.isArray(permutation) || permutation.length === 0) {
+    throw new Error('role_permutations must be a non-empty JSON array')
+  }
+  if (permutation.length !== groups.length) {
+    throw new Error('role_permutations must contain every juggler exactly once')
+  }
+  if (permutation.some(label => typeof label !== 'string')) {
+    throw new Error('role_permutations must contain juggler labels')
+  }
+  const unique = new Set(permutation)
+  if (unique.size !== permutation.length || permutation.some(label => !groups.includes(label))) {
+    throw new Error('role_permutations must contain every juggler exactly once')
+  }
+  return permutation
+}
+
+function roleMapping(permutation, groups) {
+  if (!permutation) return Object.fromEntries(groups.map(group => [group, group]))
+  return Object.fromEntries(groups.map((group, index) => [group, permutation[index]]))
+}
+
+function remapJuggler(juggler, permutation, groups, repetition = 0) {
+  if (!permutation || repetition === 0) return juggler
+  const group = matchingGroup(juggler, groups)
+  if (!group) return juggler
+  let role = group
+  const mapping = roleMapping(permutation, groups)
+  for (let step = 0; step < repetition; step++) {
+    role = mapping[role]
+  }
+  return juggler === group ? role : `${role}${juggler.slice(group.length)}`
+}
+
 function parseThrow(value, targetIdentities, groups, sourceLabel) {
   if (value === 0 || value === '0') return null
   const bareHeight = typeof value === 'number' && isInteger(value) && value > 0
@@ -127,27 +177,16 @@ function parseThrow(value, targetIdentities, groups, sourceLabel) {
 }
 
 function normalizeHandSequence(input) {
-  if (
-    input &&
-    typeof input === 'object' &&
-    (input.type === 'alternating' || input.type === 'labeled')
-  ) {
-    return input
-  }
+  if (input && typeof input === 'object' && input.type === 'rows') return input
   return parseHandSequence(input)
 }
 
-function sequenceLength(handSequence) {
-  return handSequence.type === 'labeled'
-    ? handSequence.entries.length
-    : handSequence.hands.length
+function leastCommonMultiple(left, right) {
+  return left * right / greatestCommonDivisor(left, right)
 }
 
-function handSequenceEntry(handSequence, beat) {
-  if (handSequence.type === 'labeled') {
-    return handSequence.entries[beat % handSequence.entries.length]
-  }
-  return { hand: handSequence.hands[beat % handSequence.hands.length] }
+function handSequenceEntry(sequenceRow, beat) {
+  return sequenceRow.entries[beat % sequenceRow.entries.length]
 }
 
 function positiveCycleDistance(phase, origin, cycleLength) {
@@ -179,7 +218,36 @@ function hasInterveningEvent(candidate, plannedThrows, cycleLength) {
   return false
 }
 
-export function normalizePattern(input, handSequence = 'R,L', options = {}) {
+export function parseRolePermutations(input) {
+  if (input === undefined || input === null) return null
+  const text = String(input).trim()
+  if (!text) throw new Error('role_permutations must contain juggler labels')
+
+  let labels
+  if (text.startsWith('[') && text.endsWith(']')) {
+    const inner = text.slice(1, -1).trim()
+    if (!inner) return []
+    labels = inner.split(',').map(token => {
+      const label = token.trim()
+      if (
+        (label.startsWith('"') && label.endsWith('"')) ||
+        (label.startsWith("'") && label.endsWith("'"))
+      ) {
+        return label.slice(1, -1)
+      }
+      return label
+    })
+  } else {
+    labels = text.split(',').map(token => token.trim())
+  }
+
+  if (labels.some(label => !/^[A-Za-z][A-Za-z0-9]*$/.test(label))) {
+    throw new Error('role_permutations must contain bare or quoted juggler labels')
+  }
+  return labels
+}
+
+export function normalizePattern(input, handSequence, options = {}) {
   const sourceRows = parsePatternValue(input)
   if (!Array.isArray(sourceRows) || sourceRows.length === 0) {
     throw new Error('An MHN pattern must contain at least one row')
@@ -189,7 +257,6 @@ export function normalizePattern(input, handSequence = 'R,L', options = {}) {
     throw new Error('throwHolds must be a boolean')
   }
 
-  handSequence = normalizeHandSequence(handSequence)
   const throwHolds = options.throwHolds ?? false
   const labels = new Set()
   const parsedRows = sourceRows.map(sourceRow => {
@@ -209,6 +276,26 @@ export function normalizePattern(input, handSequence = 'R,L', options = {}) {
   })
 
   const groups = [...new Set(parsedRows.map(row => row.juggler))]
+  const rolePermutation = normalizeRolePermutation(
+    options.rolePermutation,
+    groups,
+  )
+  if (handSequence === undefined) {
+    handSequence = {
+      type: 'rows',
+      rows: parsedRows.map(row => ({
+        label: row.label,
+        juggler: row.juggler,
+        hand: row.hand,
+        entries: [
+          { juggler: null, hand: 'R' },
+          { juggler: null, hand: 'L' },
+        ],
+      })),
+    }
+  } else {
+    handSequence = normalizeHandSequence(handSequence)
+  }
   const targetIdentities = groups
   const rows = parsedRows.map(row => ({
     label: row.label,
@@ -223,23 +310,61 @@ export function normalizePattern(input, handSequence = 'R,L', options = {}) {
     throw new Error('All MHN rows must contain the same number of beats')
   }
   if (period === 0) throw new Error('An MHN pattern must contain at least one beat')
-  if (sequenceLength(handSequence) === 0) {
-    throw new Error('The hand sequence must contain at least one hand')
+  if (handSequence.type !== 'rows') {
+    throw new Error('The hand sequence must contain a bracketed list of rows')
   }
 
-  if (handSequence.type === 'labeled') {
-    for (const entry of handSequence.entries) {
-      if (!matchingGroup(entry.juggler, groups)) {
-        throw new Error(`Hand sequence juggler "${entry.juggler}" has no matching MHN row`)
-      }
+  function sequenceMatchesRow(sequenceRow, row) {
+    if (sequenceRow.label === row.label) return true
+    if (sequenceRow.hand && sequenceRow.hand !== row.hand) return false
+    if (sequenceRow.juggler === row.juggler && row.hand === null) return true
+    return false
+  }
+
+  for (const row of rows) {
+    const matches = handSequence.rows.filter(sequenceRow =>
+      sequenceMatchesRow(sequenceRow, row))
+    if (matches.length === 0) {
+      throw new Error(`MHN row "${row.label}" has no matching hand sequence row`)
+    }
+    if (matches.length > 1) {
+      throw new Error(`Hand sequence row label "${row.label}" is ambiguous`)
     }
   }
 
-  const jugglers = handSequence.type === 'labeled'
-    ? [...new Set(handSequence.entries.map(entry => entry.juggler))]
-    : groups
-  const cycleLength = period * sequenceLength(handSequence) /
-    greatestCommonDivisor(period, sequenceLength(handSequence))
+  const sequenceRowsByMHNRow = new Map(
+    rows.map(row => [
+      row.label,
+      handSequence.rows.find(sequenceRow => sequenceMatchesRow(sequenceRow, row)),
+    ]),
+  )
+  for (const sequenceRow of handSequence.rows) {
+    for (const entry of sequenceRow.entries) {
+      if (entry.juggler) {
+        if (!matchingGroup(entry.juggler, groups)) {
+          throw new Error(`Hand sequence juggler "${entry.juggler}" has no matching MHN row`)
+        }
+      }
+    }
+  }
+  let cycleLength = period
+  for (const sequenceRow of sequenceRowsByMHNRow.values()) {
+    if (!sequenceRow.entries.length) {
+      throw new Error(`Hand sequence row "${sequenceRow.label}" must contain at least one hand`)
+    }
+    cycleLength = leastCommonMultiple(cycleLength, sequenceRow.entries.length)
+  }
+  if (rolePermutation) {
+    cycleLength = leastCommonMultiple(
+      cycleLength,
+      period * permutationOrder(rolePermutation, groups),
+    )
+  }
+
+  const jugglers = [...new Set(
+    handSequence.rows.flatMap(sequenceRow => sequenceRow.entries.map(entry =>
+      entry.juggler ?? sequenceRow.juggler)),
+  )].filter(Boolean)
   const sourceSlots = new Set()
   const plannedThrows = []
   let totalHeight = 0
@@ -253,12 +378,20 @@ export function normalizePattern(input, handSequence = 'R,L', options = {}) {
       const entry = row.throws[beat % period]
       if (!entry) continue
 
-      const sequenceSource = handSequenceEntry(handSequence, beat)
+      const sequenceRow = sequenceRowsByMHNRow.get(row.label)
+      const sequenceSource = handSequenceEntry(sequenceRow, beat)
+      const repetition = Math.floor(beat / period)
       let sourceJuggler
       let sourceHand
-      if (handSequence.type === 'labeled') {
-        const sourceGroup = matchingGroup(sequenceSource.juggler, groups)
-        if (sourceGroup !== row.juggler) {
+      if (sequenceSource.juggler) {
+        const remappedSequenceSource = remapJuggler(
+          sequenceSource.juggler,
+          rolePermutation,
+          groups,
+          repetition,
+        )
+        const sourceGroup = matchingGroup(remappedSequenceSource, groups)
+        if (sourceGroup !== remapJuggler(row.juggler, rolePermutation, groups, repetition)) {
           throw new Error(
             `MHN row "${row.label}" throws on beat ${beat + 1}, but the hand sequence selects ${sequenceSource.juggler}${sequenceSource.hand}`,
           )
@@ -268,10 +401,10 @@ export function normalizePattern(input, handSequence = 'R,L', options = {}) {
             `MHN row "${row.label}" conflicts with hand sequence hand ${sequenceSource.hand} on beat ${beat + 1}`,
           )
         }
-        sourceJuggler = sequenceSource.juggler
+        sourceJuggler = remappedSequenceSource
         sourceHand = sequenceSource.hand
       } else {
-        sourceJuggler = row.juggler
+        sourceJuggler = remapJuggler(row.juggler, rolePermutation, groups, repetition)
         sourceHand = row.hand ?? sequenceSource.hand
       }
 
@@ -286,23 +419,57 @@ export function normalizePattern(input, handSequence = 'R,L', options = {}) {
       const landingBeat = beat + entry.height
       let targetJuggler
       let targetHand
-      if (handSequence.type === 'labeled') {
-        const sequenceTarget = handSequenceEntry(handSequence, landingBeat)
-        const targetGroup = matchingGroup(sequenceTarget.juggler, groups)
-        if (
-          targetGroup !== entry.targetJuggler ||
-          (entry.targetActor && entry.targetActor !== sequenceTarget.juggler) ||
-          (entry.targetHand && entry.targetHand !== sequenceTarget.hand)
-        ) {
-          throw new Error(
-            `Throw to "${entry.target}" from beat ${beat + 1} does not match hand sequence destination ${sequenceTarget.juggler}${sequenceTarget.hand}`,
-          )
+      if (entry.targetActor) {
+        targetJuggler = remapJuggler(
+          entry.targetActor,
+          rolePermutation,
+          groups,
+          repetition,
+        )
+        targetHand = entry.targetHand
+        if (!targetHand) {
+          throw new Error(`Throw to "${entry.target}" must identify a hand`)
         }
-        targetJuggler = sequenceTarget.juggler
-        targetHand = sequenceTarget.hand
+      } else if (entry.targetHand) {
+        targetJuggler = remapJuggler(
+          entry.targetJuggler,
+          rolePermutation,
+          groups,
+          repetition,
+        )
+        targetHand = entry.targetHand
       } else {
-        targetJuggler = entry.targetJuggler
-        targetHand = entry.targetHand ?? handSequenceEntry(handSequence, landingBeat).hand
+        targetJuggler = remapJuggler(
+          entry.targetJuggler,
+          rolePermutation,
+          groups,
+          repetition,
+        )
+        const targetRows = rows.filter(targetRow =>
+          targetRow.juggler === entry.targetJuggler)
+        const targetRowMatches = targetRows.map(targetRow =>
+          sequenceRowsByMHNRow.get(targetRow.label))
+        const targetSequenceRow = targetRowMatches.find(Boolean)
+        if (!targetSequenceRow) {
+          throw new Error(`Throw destination "${entry.target}" has no matching hand sequence row`)
+        }
+        const sequenceTarget = handSequenceEntry(targetSequenceRow, landingBeat)
+        if (sequenceTarget.juggler) {
+          const remappedSequenceTarget = remapJuggler(
+            sequenceTarget.juggler,
+            rolePermutation,
+            groups,
+            repetition,
+          )
+          const targetGroup = matchingGroup(remappedSequenceTarget, groups)
+          if (targetGroup !== targetJuggler) {
+            throw new Error(
+              `Throw to "${entry.target}" from beat ${beat + 1} does not match hand sequence destination ${sequenceTarget.juggler}${sequenceTarget.hand}`,
+            )
+          }
+          targetJuggler = remappedSequenceTarget
+        }
+        targetHand = sequenceTarget.hand
       }
 
       plannedThrows.push({
@@ -349,44 +516,74 @@ export function normalizePattern(input, handSequence = 'R,L', options = {}) {
     throw new Error('Invalid MHN pattern: the average throw height must be a whole number')
   }
 
-  return { rows, jugglers, period, ballCount: totalHeight / period }
+  return {
+    rows,
+    jugglers,
+    period,
+    ballCount: totalHeight / period,
+    rolePermutation,
+    handSequence,
+  }
 }
 
 export function parseHandSequence(input) {
-  let tokens
-  if (Array.isArray(input)) tokens = input.map(String)
-  else {
-    let text = String(input).trim()
-    if (text.startsWith('[') && text.endsWith(']')) text = text.slice(1, -1)
-    tokens = text.includes(',')
-      ? text.split(',').map(token => token.trim())
-      : /^[RL]+$/.test(text)
-        ? [...text]
-        : [text]
-  }
-  tokens = tokens.map(token => token.trim())
-
-  if (
-    tokens.length === 2 &&
-    tokens.every(hand => hand === 'R' || hand === 'L') &&
-    tokens[0] !== tokens[1]
-  ) {
-    return { type: 'alternating', hands: [...tokens] }
+  let sourceRows
+  if (Array.isArray(input)) {
+    sourceRows = input
+  } else {
+    const text = String(input).trim()
+    if (!text) throw new Error('Enter a non-empty hand sequence')
+    if (!text.startsWith('[')) {
+      throw new Error('Enter hand sequence rows, such as [[A, R, L]]')
+    }
+    try {
+      const quotedLabels = text.replace(/\b[A-Za-z][A-Za-z0-9]*\b/g, label =>
+        JSON.stringify(label))
+      sourceRows = JSON.parse(quotedLabels)
+    } catch (error) {
+      throw new Error(`Invalid hand sequence rows: ${error.message}`)
+    }
   }
 
-  const entries = tokens.map(token => {
-    const match = token.match(/^([A-Za-z][A-Za-z0-9]*)([RL])$/i)
-    if (!match) return null
+  if (!Array.isArray(sourceRows) || sourceRows.length === 0) {
+    throw new Error('A hand sequence must contain at least one row')
+  }
+
+  const labels = new Set()
+  const rows = sourceRows.map(sourceRow => {
+    if (!Array.isArray(sourceRow) || sourceRow.length < 2) {
+      throw new Error('Each hand sequence row must contain a row label and at least one hand')
+    }
+    const [label, ...tokens] = sourceRow
+    if (labels.has(label)) {
+      throw new Error(`Duplicate hand sequence row label "${label}"`)
+    }
+    labels.add(label)
+    const source = parseLabel(label, 'A hand sequence row label')
+
+    const entries = tokens.map(token => {
+      if (typeof token !== 'string') {
+        throw new Error('Hand sequence entries must identify R or L')
+      }
+      if (/^[RL]$/.test(token)) {
+        return { juggler: null, hand: token }
+      }
+      const match = token.match(/^([A-Za-z][A-Za-z0-9]*)([RL])$/i)
+      if (!match) {
+        throw new Error(`Invalid hand sequence entry "${token}"; use R, L, or an actor hand such as A0R`)
+      }
+      return {
+        juggler: match[1],
+        hand: match[2].toUpperCase(),
+      }
+    })
     return {
-      juggler: match[1],
-      hand: match[2].toUpperCase(),
+      label,
+      juggler: source.juggler,
+      hand: source.hand,
+      entries,
     }
   })
-  if (entries.length > 0 && entries.every(Boolean)) {
-    return { type: 'labeled', entries }
-  }
 
-  throw new Error(
-    'Enter alternating R,L hands or labeled hands such as A0R,A1L,A2R',
-  )
+  return { type: 'rows', rows }
 }

@@ -5,7 +5,11 @@ import { createDefaultHumanoid, attachVrmToHumanoid } from './avatar/avatar-defi
 import { loadVrm } from './avatar/vrm-loader.js'
 import { AnimationEngine } from './animation/animation-engine.js'
 import { createPhysicsWorld } from './physics/rapier-world.js'
-import { normalizePattern, parseHandSequence } from './notation/mhn.js'
+import {
+  normalizePattern,
+  parseHandSequence,
+  parseRolePermutations,
+} from './notation/mhn.js'
 import { resolveJugglerPositions } from './scene/juggler-layout.js'
 import { createColorPalette } from './visual/color-palette.js'
 import { BALL_RADIUS } from './constants.js'
@@ -51,6 +55,7 @@ const mhnParam = queryParams.get('mhn')
 if (mhnParam !== null) patternInput.value = mhnParam
 const vrmUrl = queryParams.get('vrm')
 const jugglerPositionsParam = queryParams.get('juggler_positions')
+const rolePermutationsParam = queryParams.get('role_permutations')
 
 const physics = await createPhysicsWorld(scene)
 const sideNames = { R: 'right', L: 'left' }
@@ -87,6 +92,7 @@ function parseForearmYaw(value) {
   }
   return degrees.map(angle => THREE.MathUtils.degToRad(angle))
 }
+
 
 function throwPose(hand, beat) {
   return insideLowPose(hand, beat)
@@ -403,9 +409,16 @@ async function startPattern(event) {
   clearPlayback()
 
   try {
-    const handSequence = parseHandSequence(handsInput.value)
+    let handSequence = handsInput.value.trim()
+      ? parseHandSequence(handsInput.value)
+      : undefined
     const throwHolds = throwHoldsInput.checked
-    const pattern = normalizePattern(patternInput.value, handSequence, { throwHolds })
+    const rolePermutation = parseRolePermutations(rolePermutationsParam)
+    const pattern = normalizePattern(patternInput.value, handSequence, {
+      throwHolds,
+      rolePermutation,
+    })
+    handSequence = pattern.handSequence
     const jugglerPositions = resolveJugglerPositions(
       jugglerPositionsParam,
       pattern.jugglers,
@@ -467,6 +480,7 @@ async function startPattern(event) {
       period: pattern.period,
       ballCount: pattern.ballCount,
       handSequence,
+      rolePermutation: pattern.rolePermutation,
       beatDuration,
       dwellCatch,
       dwellThrow,

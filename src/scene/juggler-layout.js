@@ -57,23 +57,43 @@ export function resolveJugglerPositions(input, jugglers, spacing = DEFAULT_SPACI
 
   return Object.fromEntries(jugglers.map(juggler => {
     const entry = positions[juggler]
+    const hasPosition = Array.isArray(entry?.position) &&
+      entry.position.length === 3 &&
+      entry.position.every(Number.isFinite)
+    const hasFacing = Array.isArray(entry?.facing) &&
+      entry.facing.length === 3 &&
+      entry.facing.every(Number.isFinite)
+    const hasYaw = Number.isFinite(entry?.yawDegrees)
     if (
       !entry ||
       typeof entry !== 'object' ||
       Array.isArray(entry) ||
-      !Array.isArray(entry.position) ||
-      entry.position.length !== 3 ||
-      !entry.position.every(Number.isFinite) ||
-      !Number.isFinite(entry.yawDegrees)
+      !hasPosition ||
+      (!hasFacing && !hasYaw) ||
+      (hasFacing && hasYaw)
     ) {
       throw new Error(
-        `juggler_positions for ${juggler} must include position [x, y, z] and finite yawDegrees`,
+        `juggler_positions for ${juggler} must include position [x, y, z] and exactly one of facing [x, y, z] or finite yawDegrees`,
       )
+    }
+
+    let yaw
+    if (hasFacing) {
+      const [x, , z] = entry.facing
+      const horizontalLength = Math.hypot(x, z)
+      if (horizontalLength === 0) {
+        throw new Error(
+          `juggler_positions facing for ${juggler} must include a horizontal direction`,
+        )
+      }
+      yaw = Math.atan2(x, z)
+    } else {
+      yaw = (entry.yawDegrees % 360) * DEGREES_TO_RADIANS
     }
 
     return [juggler, {
       position: [...entry.position],
-      yaw: (entry.yawDegrees % 360) * DEGREES_TO_RADIANS,
+      yaw,
     }]
   }))
 }
