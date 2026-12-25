@@ -10,7 +10,12 @@ import {
   parseHandSequence,
   parseRolePermutations,
 } from './notation/mhn.js'
-import { resolveJugglerPositions } from './scene/juggler-layout.js'
+import {
+  applyRolePermutationToMovement,
+  findRoleBoundarySpeedWarnings,
+  jugglerPoseAtBeat,
+  resolveJugglerLayout,
+} from './scene/juggler-layout.js'
 import { createColorPalette } from './visual/color-palette.js'
 import { BALL_RADIUS } from './constants.js'
 
@@ -68,6 +73,7 @@ let forearmYaw = [Math.PI / 9, -Math.PI / 9]
 let avatarContexts = new Map()
 let avatarRequestId = 0
 let activeJugglerPositions = {}
+let activeJugglerMovement = null
 let ballColors = []
 
 function insideLowPose(hand, beat = 0) {
@@ -215,8 +221,10 @@ function sampleHandAnchors() {
   return { launchPositions, catchPositions }
 }
 
-function fitCamera(jugglerPositions) {
-  const positions = Object.values(jugglerPositions)
+function fitCamera(jugglerPositions, movement) {
+  const positions = movement
+    ? movement.poses.flatMap(pose => Object.values(pose.jugglers))
+    : Object.values(jugglerPositions)
   const center = positions.reduce((sum, placement) => ({
     x: sum.x + placement.position[0] / positions.length,
     y: sum.y + placement.position[1] / positions.length,
@@ -243,9 +251,10 @@ function fitCamera(jugglerPositions) {
   )
 }
 
-async function createAvatarContexts(jugglers, jugglerPositions, requestId) {
+async function createAvatarContexts(jugglers, jugglerPositions, movement, requestId) {
   clearAvatarContexts()
   activeJugglerPositions = jugglerPositions
+  activeJugglerMovement = movement
   const contexts = new Map()
   const shirtColors = createColorPalette(jugglers.length, 0.68, 0.44)
   jugglers.forEach((juggler, index) => {
@@ -291,8 +300,18 @@ async function createAvatarContexts(jugglers, jugglerPositions, requestId) {
   }
 
   if (requestId !== avatarRequestId) return null
-  fitCamera(jugglerPositions)
+  fitCamera(jugglerPositions, movement)
   return sampleHandAnchors()
+}
+
+function updateJugglerPositions(time) {
+  if (!activeJugglerMovement) return
+  const beat = time / settings.beatDuration
+  for (const [juggler, context] of avatarContexts) {
+    const pose = jugglerPoseAtBeat(activeJugglerMovement, juggler, beat)
+    context.root.position.fromArray(pose.position)
+    context.root.rotation.y = pose.yaw
+  }
 }
 
 function updateArmMotion(juggler, hand, time) {
@@ -419,10 +438,11 @@ async function startPattern(event) {
       rolePermutation,
     })
     handSequence = pattern.handSequence
-    const jugglerPositions = resolveJugglerPositions(
+    const { positions: jugglerPositions, movement: poseMovement } = resolveJugglerLayout(
       jugglerPositionsParam,
       pattern.jugglers,
     )
+    const movement = applyRolePermutationToMovement(poseMovement, pattern)
     forearmYaw = parseForearmYaw(forearmYawInput.value)
     const beatDuration = Number(beatInput.value)
     const dwellCatch = Number(dwellCatchInput.value)
@@ -441,10 +461,24 @@ async function startPattern(event) {
     ballColors = createColorPalette(pattern.ballCount, 0.82, 0.58)
     const description = describePattern(pattern)
     playStatus = `Playing ${description} · ${pattern.ballCount} balls · ${beatDuration.toFixed(2)} s/beat · dwell [${dwellCatch}, ${dwellThrow}]`
+    const movementWarnings = findRoleBoundarySpeedWarnings(movement, beatDuration)
+    if (movementWarnings.length > 0) {
+      const details = movementWarnings
+        .map(warning => `${warning.juggler} at beat ${warning.beat} (${warning.speed.toFixed(2)} units/s)`)
+        .join(', ')
+      const movementWarning = `Movement speed warning: ${details} exceeds 2.50 units/s`
+      console.warn(movementWarning)
+      playStatus = `${playStatus} · ${movementWarning}`
+    }
     patternSummary.textContent = `${pattern.jugglers.join(', ')} · ${pattern.ballCount} balls · dwell [${dwellCatch}, ${dwellThrow}]`
     status.textContent = `Preparing ${pattern.jugglers.length} juggler${pattern.jugglers.length === 1 ? '' : 's'}...`
     playButton.disabled = true
-    const anchors = await createAvatarContexts(pattern.jugglers, jugglerPositions, requestId)
+    const anchors = await createAvatarContexts(
+      pattern.jugglers,
+      jugglerPositions,
+      movement,
+      requestId,
+    )
     if (requestId !== avatarRequestId) return
 
     worker = new Worker(new URL('./scheduler/precalculation.worker.js', import.meta.url), {
@@ -481,6 +515,7 @@ async function startPattern(event) {
       ballCount: pattern.ballCount,
       handSequence,
       rolePermutation: pattern.rolePermutation,
+      movement,
       beatDuration,
       dwellCatch,
       dwellThrow,
@@ -578,6 +613,7 @@ function updateHeldBalls() {
 
 function advanceSimulation(targetTime) {
   while (simulationTime < targetTime - 1e-9) {
+    updateJugglerPositions(simulationTime)
     while (events.length > 0 && events[0].time <= simulationTime + 1e-9) {
       applyEvent(events.shift())
     }
@@ -610,6 +646,7 @@ function advanceSimulation(targetTime) {
     simulationTime += step
   }
 
+  updateJugglerPositions(simulationTime)
   while (events.length > 0 && events[0].time <= simulationTime + 1e-9) {
     applyEvent(events.shift())
   }
@@ -663,7 +700,9 @@ window.addEventListener('resize', () => {
   camera.aspect = window.innerWidth / window.innerHeight
   camera.updateProjectionMatrix()
   renderer.setSize(window.innerWidth, window.innerHeight)
-  if (Object.keys(activeJugglerPositions).length) fitCamera(activeJugglerPositions)
+  if (Object.keys(activeJugglerPositions).length) {
+    fitCamera(activeJugglerPositions, activeJugglerMovement)
+  }
 })
 
 startPattern()

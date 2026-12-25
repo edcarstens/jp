@@ -1,3 +1,6 @@
+import { jugglerPoseAtBeat } from '../scene/juggler-layout.js'
+import { remapJuggler } from '../notation/mhn.js'
+
 const SIDE_NAMES = { R: 'right', L: 'left' }
 
 function handForLabel(hand, sequence, beat) {
@@ -16,21 +19,7 @@ function handSequenceForRow(handSequence, row) {
   })
 }
 
-function remapRoleJuggler(juggler, rolePermutation, groups, repetition) {
-  if (!rolePermutation || repetition === 0) return juggler
-  const group = groups
-    .filter(candidate => juggler === candidate || juggler.startsWith(candidate))
-    .sort((left, right) => right.length - left.length)[0]
-  if (!group) return juggler
-  let role = group
-  const mapping = Object.fromEntries(
-    groups.map((candidate, index) => [candidate, rolePermutation[index]]),
-  )
-  for (let step = 0; step < repetition; step++) role = mapping[role]
-  return juggler === group ? role : `${role}${juggler.slice(group.length)}`
-}
-
-function positionForBeat(positions, juggler, hand, beat) {
+function positionForBeat(positions, juggler, hand, beat, movement, poseBeat) {
   const handPositions = positions[juggler]?.[SIDE_NAMES[hand]]
   if (!handPositions) {
     throw new Error(`No hand positions are available for ${juggler}${hand}`)
@@ -38,7 +27,20 @@ function positionForBeat(positions, juggler, hand, beat) {
   const position = Array.isArray(handPositions[0])
     ? handPositions[beat % handPositions.length]
     : handPositions
-  return [...position]
+  if (!movement) return [...position]
+
+  const initial = movement.poses[0].jugglers[juggler]
+  const current = jugglerPoseAtBeat(movement, juggler, poseBeat)
+  const dx = position[0] - initial.position[0]
+  const dz = position[2] - initial.position[2]
+  const angle = current.yaw - initial.yaw
+  const cos = Math.cos(angle)
+  const sin = Math.sin(angle)
+  return [
+    current.position[0] + cos * dx + sin * dz,
+    current.position[1] + position[1] - initial.position[1],
+    current.position[2] - sin * dx + cos * dz,
+  ]
 }
 
 function handKey(juggler, hand) {
@@ -86,6 +88,7 @@ export function createEventGenerator({
   ballCount,
   handSequence,
   rolePermutation = null,
+  movement = null,
   beatDuration,
   launchPositions,
   catchPositions,
@@ -110,10 +113,10 @@ export function createEventGenerator({
     throw new Error('Catch and throw dwell times must be non-negative finite numbers')
   }
   for (const row of rows) {
-    for (const entry of row.throws) {
+    for (const [index, entry] of row.throws.entries()) {
       const hasThrownPhase = entry && (
         !entry.holdPhases?.length ||
-        entry.holdPhases.some(isHold => !isHold)
+        entry.holdPhases.some((isHold, beat) => beat % period === index && !isHold)
       )
       if (
         hasThrownPhase &&
@@ -187,7 +190,7 @@ export function createEventGenerator({
       const repetition = Math.floor(beat / period)
       const source = sequenceSource.juggler
         ? {
-            juggler: remapRoleJuggler(
+            juggler: remapJuggler(
               sequenceSource.juggler,
               rolePermutation,
               groups,
@@ -196,7 +199,7 @@ export function createEventGenerator({
             hand: sequenceSource.hand,
           }
         : {
-            juggler: remapRoleJuggler(
+            juggler: remapJuggler(
               row.juggler,
               rolePermutation,
               groups,
@@ -209,7 +212,7 @@ export function createEventGenerator({
       let destination
       if (entry.targetActor) {
         destination = {
-          juggler: remapRoleJuggler(
+          juggler: remapJuggler(
             entry.targetActor,
             rolePermutation,
             groups,
@@ -219,7 +222,7 @@ export function createEventGenerator({
         }
       } else if (entry.targetHand) {
         destination = {
-          juggler: remapRoleJuggler(
+          juggler: remapJuggler(
             entry.targetJuggler,
             rolePermutation,
             groups,
@@ -233,7 +236,7 @@ export function createEventGenerator({
         const targetSequenceRow = handSequenceForRow(handSequence, targetRow)
         const sequenceTarget = handSequenceEntry(targetSequenceRow, landingBeat)
         destination = {
-          juggler: remapRoleJuggler(
+          juggler: remapJuggler(
             sequenceTarget.juggler ?? entry.targetJuggler,
             rolePermutation,
             groups,
@@ -300,12 +303,21 @@ export function createEventGenerator({
         spawn = true
       }
 
-      const from = positionForBeat(launchPositions, source.juggler, sourceHand, beat)
+      const from = positionForBeat(
+        launchPositions,
+        source.juggler,
+        sourceHand,
+        beat,
+        movement,
+        beat + dwellThrow,
+      )
       const to = positionForBeat(
         catchPositions,
         destination.juggler,
         landingHand,
         landingBeat,
+        movement,
+        landingBeat - dwellCatch,
       )
       const flightTime = (entry.height - dwellCatch - dwellThrow) * beatDuration
       const catchTime = (landingBeat - dwellCatch) * beatDuration

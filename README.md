@@ -43,7 +43,26 @@ Custom positions can be supplied with the `juggler_positions` URL query paramete
 
 `position` is `[x, y, z]`. `facing` is a `[x, y, z]` direction vector; its horizontal x/z components determine where the juggler faces. As an alternative, `yawDegrees` rotates around the vertical axis: 0 faces world +Z, and positive angles turn toward +X. Specify exactly one of `facing` or `yawDegrees`. A custom object must specify every juggler in the pattern and no others; when present, it replaces the default formation.
 
-Role permutations can be supplied with the `role_permutations` URL query parameter as bare or quoted juggler labels. For example, `B,C,A` or `[B,C,A]` remaps role A to B, role B to C, and role C to A. Quoted JSON syntax such as `["B","C","A"]` is also accepted. The permutation is applied once at the start of each new MHN period, then repeats indefinitely. A throw at a beat before the next period uses source roles from the current repetition and destination roles from the repetition containing the landing beat.
+For moving patterns, `juggler_positions` can instead contain a repeating list of shared pose beats and a cycle length in beats:
+
+```json
+{
+  "period": 8,
+  "poses": [
+    { "beat": 0, "jugglers": {
+      "A": { "position": [0, 0, 0], "facing": [0, 0, 1] },
+      "B": { "position": [3.5, 0, 0], "facing": [0, 0, 1] }
+    } },
+    { "beat": 4, "jugglers": { "A": { "position": [0.5, 0, 0], "facing": [0.1, 0, 1] } } }
+  ]
+}
+```
+
+The first pose must be at beat 0 and specify every juggler, using the same position and orientation format as static positions. Both `period` and `beat` values must be positive finite numbers except that `beat` may be 0. Fractional beat values are allowed; for example, `2.5` is valid, with no tenth-of-a-beat restriction. Subsequent pose beats must increase strictly and be less than `period`; they may omit jugglers. Each juggler interpolates independently between their own specified poses. Without a role permutation, each returns to their first pose at the end of the period; a juggler specified only at beat 0, such as B above, stays stationary. Positions interpolate linearly, and orientations turn along the shortest horizontal rotation. Movement follows simulation time, including dwell times when calculating throw and catch positions; no walking animation is applied.
+
+Role permutations can be supplied with the `role_permutations` URL query parameter as bare or quoted juggler labels. For example, `B,C,A` or `[B,C,A]` remaps role A to B, role B to C, and role C to A. Quoted JSON syntax such as `["B","C","A"]` is also accepted. The permutation is applied once at the start of each new MHN period, then repeats indefinitely. Each throw uses the source and destination roles active when it is thrown, even when it lands in a later period.
+
+When movement and a role permutation are both specified, the movement period must equal the MHN period. Pose labels identify roles: at the end of a period, each physical juggler moves to the starting position and orientation of the role they will take next. For example, with `role_permutations=B,A`, the jugglers swap their starting poses and then follow the other role's movement. The viewer automatically interpolates from each role's last specified pose to its next role's starting pose, so positions and orientations remain continuous at the boundary. A role assigned to a different juggler can therefore move even if it has no pose after beat 0. The viewer reports a non-blocking movement speed warning when sampled role-boundary velocity exceeds 2.5 scene units per second.
 
 The hand sequence is a bracketed list of rows, with each row beginning with an MHN row label. For example, `[[A, R, L], [B, L, R]]` gives rows A and B different sequences. A simple hand entry is `R` or `L`. For a group row such as `A`, actor-specific entries can be used: `[[A, A0R, A1L, A2R, A3L, A4R, A0L, A1R, A2L, A3R, A4L]]`. At beat `i`, the sequence row matching that MHN row selects the source hand; a throw of height `h` lands on that destination row's sequence entry `(i + h) % sequence length`. MHN row label `A` matches juggler IDs `A0` through `A4`, so a row can describe throws by the whole group while the sequence selects each actor.
 

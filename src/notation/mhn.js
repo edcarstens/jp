@@ -84,7 +84,7 @@ function roleMapping(permutation, groups) {
   return Object.fromEntries(groups.map((group, index) => [group, permutation[index]]))
 }
 
-function remapJuggler(juggler, permutation, groups, repetition = 0) {
+export function remapJuggler(juggler, permutation, groups, repetition = 0) {
   if (!permutation || repetition === 0) return juggler
   const group = matchingGroup(juggler, groups)
   if (!group) return juggler

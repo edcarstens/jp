@@ -10,6 +10,10 @@ import {
   getLookaheadBeatLimit,
   getPrecalculatedThrough,
 } from '../src/scheduler/precalculation.js'
+import {
+  applyRolePermutationToMovement,
+  resolveJugglerLayout,
+} from '../src/scene/juggler-layout.js'
 
 const singleJuggler = normalizePattern('[[A, A3]]')
 
@@ -331,6 +335,21 @@ test('holds a one-handed 1 and a full labeled hand-sequence return', () => {
   assert.equal(firstBeat[0].landingHand, 'L')
 })
 
+test('allows one-beat holds within a longer pattern at the default throw dwell', () => {
+  const pattern = normalizePattern(
+    '[[AL,0,AL1,B3,AL1,B3,B4],[AR,C3,0,0,C3,0,0],[B,AL3,3,AL3,3,AL3,3],[C,AR3,3,3,AR3,3,3]]',
+  )
+  const generator = createGenerator(pattern, { dwellThrow: 1 })
+  const events = Array.from({ length: 30 }, () => generator.generateNextBeat()).flat()
+
+  assert.equal(events.some(event => event.type === 'hold' && event.juggler === 'A' && event.hand === 'L'), true)
+  assert.equal(generator.allocatedBalls, 9)
+  assert.throws(
+    () => createGenerator(normalizePattern('[[A, A1]]'), { dwellThrow: 1 }),
+    /leaves no flight time/,
+  )
+})
+
 test('the two-juggler passing example keeps recycling its six balls', () => {
   const pattern = normalizePattern('[[A, B3, A3], [B, A3, B3]]')
   const generator = createGenerator(pattern)
@@ -353,6 +372,105 @@ test('dwell times shift throws and catches while preserving flight duration', ()
   assert.equal(firstCatch.time - firstThrow.time, firstThrow.flightTime)
   assert.equal(simultaneousThrow.time, firstCatch.time)
   assert.notEqual(simultaneousThrow.hand, firstCatch.hand)
+})
+
+test('moving launch and catch anchors use the actual fractional dwell times', () => {
+  const { movement } = resolveJugglerLayout(JSON.stringify({
+    period: 4,
+    poses: [
+      { beat: 0, jugglers: { A: { position: [0, 0, 0], yawDegrees: 0 } } },
+      { beat: 2, jugglers: { A: { position: [4, 0, 0], yawDegrees: 90 } } },
+    ],
+  }), ['A'])
+  const generator = createGenerator(singleJuggler, {
+    movement,
+    dwellThrow: 0.5,
+    dwellCatch: 0.5,
+    launchPositions: { A: { right: [[1, 0, 0]], left: [[1, 0, 0]] } },
+    catchPositions: { A: { right: [[0, 0, 1]], left: [[0, 0, 1]] } },
+  })
+  const events = Array.from({ length: 4 }, () => generator.generateNextBeat()).flat()
+  const firstThrow = events.find(event => event.type === 'throw' && event.beat === 0)
+  const firstCatch = events.find(event => event.type === 'catch' && event.ballId === firstThrow.ballId)
+
+  assert.ok(Math.abs(firstThrow.from[0] - (1 + Math.cos(Math.PI / 8))) < 1e-9)
+  assert.ok(Math.abs(firstThrow.from[2] + Math.sin(Math.PI / 8)) < 1e-9)
+  assert.ok(Math.abs(firstThrow.to[0] - (3 + Math.sin(3 * Math.PI / 8))) < 1e-9)
+  assert.ok(Math.abs(firstThrow.to[2] - Math.cos(3 * Math.PI / 8)) < 1e-9)
+  assert.deepEqual(firstCatch.position, firstThrow.to)
+  assert.ok(Math.abs(
+    firstThrow.from[0] + firstThrow.velocity.x * firstThrow.flightTime - firstThrow.to[0],
+  ) < 1e-9)
+})
+
+test('schedules throws for jugglers omitted from later movement poses', () => {
+  const { movement } = resolveJugglerLayout(JSON.stringify({
+    period: 4,
+    poses: [
+      { beat: 0, jugglers: {
+        A: { position: [0, 0, 0], yawDegrees: 0 },
+        B: { position: [10, 0, 0], yawDegrees: 0 },
+      } },
+      { beat: 2, jugglers: { A: { position: [4, 0, 0], yawDegrees: 0 } } },
+    ],
+  }), ['A', 'B'])
+  const pattern = normalizePattern('[[A, A3], [B, B3]]')
+  const generator = createGenerator(pattern, {
+    movement,
+    dwellThrow: 0.5,
+    dwellCatch: 0.5,
+    launchPositions: {
+      A: { right: [[1, 0, 0]], left: [[1, 0, 0]] },
+      B: { right: [[11, 0, 0]], left: [[11, 0, 0]] },
+    },
+    catchPositions: {
+      A: { right: [[0, 0, 1]], left: [[0, 0, 1]] },
+      B: { right: [[10, 0, 1]], left: [[10, 0, 1]] },
+    },
+  })
+  const throws = generator.generateNextBeat().filter(event => event.type === 'throw')
+  assert.deepEqual(throws.find(event => event.juggler === 'A').from, [2, 0, 0])
+  assert.deepEqual(throws.find(event => event.juggler === 'B').from, [11, 0, 0])
+  assert.deepEqual(throws.find(event => event.juggler === 'B').to, [10, 0, 1])
+})
+
+test('aims catches at physical jugglers after a movement role change', () => {
+  const pattern = normalizePattern('[[A,B3,3],[B,C3,3],[C,A3,3]]', undefined, {
+    rolePermutation: ['B', 'C', 'A'],
+  })
+  const pose = x => ({ position: [x, 0, 0], yawDegrees: 0 })
+  const { movement: poses } = resolveJugglerLayout(JSON.stringify({
+    period: 2,
+    poses: [
+      { beat: 0, jugglers: { A: pose(0), B: pose(10), C: pose(20) } },
+      { beat: 1, jugglers: { A: pose(2), B: pose(12), C: pose(22) } },
+    ],
+  }), pattern.jugglers)
+  const movement = applyRolePermutationToMovement(poses, pattern)
+  const generator = createGenerator(pattern, {
+    movement,
+    rolePermutation: pattern.rolePermutation,
+    dwellThrow: 0.5,
+    dwellCatch: 0.5,
+    launchPositions: {
+      A: { right: [[1, 0, 0]], left: [[1, 0, 0]] },
+      B: { right: [[11, 0, 0]], left: [[11, 0, 0]] },
+      C: { right: [[21, 0, 0]], left: [[21, 0, 0]] },
+    },
+    catchPositions: {
+      A: { right: [[0, 0, 1]], left: [[0, 0, 1]] },
+      B: { right: [[10, 0, 1]], left: [[10, 0, 1]] },
+      C: { right: [[20, 0, 1]], left: [[20, 0, 1]] },
+    },
+  })
+  const events = Array.from({ length: 4 }, () => generator.generateNextBeat()).flat()
+  const pass = events.find(event => event.type === 'throw' && event.beat === 0 && event.juggler === 'A')
+  const catchEvent = events.find(event => event.type === 'catch' && event.ballId === pass.ballId)
+
+  assert.equal(pass.landingJuggler, 'B')
+  assert.deepEqual(pass.from, [2, 0, 0])
+  assert.deepEqual(pass.to, [1, 0, 1])
+  assert.deepEqual(catchEvent.position, pass.to)
 })
 
 test('throw dwell slows throw-side arm motions without changing catch preparation', () => {
