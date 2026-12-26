@@ -1,5 +1,11 @@
 import { jugglerPoseAtBeat } from '../scene/juggler-layout.js'
 import { remapJuggler } from '../notation/mhn.js'
+import { Vector3 } from 'three'
+import {
+  CLUB_PASS_PREPARATION_FRACTION,
+  clubCenterAtHand,
+  clubOrientationAtCatch,
+} from '../props/club.js'
 
 const SIDE_NAMES = { R: 'right', L: 'left' }
 
@@ -20,7 +26,7 @@ function handSequenceForRow(handSequence, row) {
 }
 
 function positionForBeat(positions, juggler, hand, beat, movement, poseBeat) {
-  const handPositions = positions[juggler]?.[SIDE_NAMES[hand]]
+  const handPositions = positions?.[juggler]?.[SIDE_NAMES[hand]]
   if (!handPositions) {
     throw new Error(`No hand positions are available for ${juggler}${hand}`)
   }
@@ -82,6 +88,10 @@ export function getPrecalculatedThrough(
   )
 }
 
+export function throwSpinRotations(sourceJuggler, destinationJuggler) {
+  return sourceJuggler === destinationJuggler ? 1 : 1.25
+}
+
 export function createEventGenerator({
   rows,
   period,
@@ -89,8 +99,11 @@ export function createEventGenerator({
   handSequence,
   rolePermutation = null,
   movement = null,
+  propType = 'ball',
+  jugglerPositions,
   beatDuration,
   launchPositions,
+  passLaunchPositions,
   catchPositions,
   gravity = 9.81,
   preparationFraction = 0.35,
@@ -131,6 +144,7 @@ export function createEventGenerator({
   }
 
   const heldByHand = new Map()
+  const availableAt = new Map()
   const catchesByBeat = new Map()
   const preparationDuration = beatDuration * preparationFraction
   const motionScale = Math.max(1, dwellThrow)
@@ -158,6 +172,7 @@ export function createEventGenerator({
     catchesByBeat.delete(beat)
     for (const arrival of arrivals) {
       heldBallsFor(arrival.juggler, arrival.hand).push(arrival.ballId)
+      availableAt.set(arrival.ballId, arrival.time)
       if (arrival.time >= preparationDuration) {
         events.push({
           type: 'prepareCatch',
@@ -260,6 +275,7 @@ export function createEventGenerator({
           }
           ballId = allocatedBalls++
           heldBalls.push(ballId)
+          availableAt.set(ballId, patternTime)
           spawn = true
         }
         events.push({
@@ -272,18 +288,6 @@ export function createEventGenerator({
           spawn,
         })
         continue
-      }
-
-      if (entry.height > 0 && throwTime >= throwPreparationDuration) {
-        events.push({
-          type: 'prepare',
-          time: throwTime - throwPreparationDuration,
-          duration: throwPreparationDuration,
-          beat,
-          juggler: source.juggler,
-          hand: sourceHand,
-          height: entry.height,
-        })
       }
 
       if (entry.height === 0) continue
@@ -303,15 +307,37 @@ export function createEventGenerator({
         spawn = true
       }
 
+      const isPass = source.juggler !== destination.juggler
+      let preparationStart = throwTime - throwPreparationDuration
+      let preparationLength = throwPreparationDuration
+      if (propType === 'club' && isPass) {
+        const desiredDuration = beatDuration * Math.max(preparationFraction, CLUB_PASS_PREPARATION_FRACTION) * motionScale
+        preparationStart = Math.max(0, throwTime - desiredDuration, availableAt.get(ballId) ?? 0)
+        preparationLength = throwTime - preparationStart
+      }
+      if (preparationStart >= 0 && preparationStart < throwTime) {
+        events.push({
+          type: 'prepare',
+          time: preparationStart,
+          duration: preparationLength,
+          beat,
+          juggler: source.juggler,
+          hand: sourceHand,
+          height: entry.height,
+          isPass,
+        })
+      }
+      availableAt.delete(ballId)
+
       const from = positionForBeat(
-        launchPositions,
+        propType === 'club' && isPass ? passLaunchPositions : launchPositions,
         source.juggler,
         sourceHand,
         beat,
         movement,
         beat + dwellThrow,
       )
-      const to = positionForBeat(
+      const catchPosition = positionForBeat(
         catchPositions,
         destination.juggler,
         landingHand,
@@ -319,6 +345,20 @@ export function createEventGenerator({
         movement,
         landingBeat - dwellCatch,
       )
+      const spinRotations = throwSpinRotations(source.juggler, destination.juggler)
+      let to = catchPosition
+      if (propType === 'club') {
+        const yaw = movement
+          ? jugglerPoseAtBeat(movement, source.juggler, beat + dwellThrow).yaw
+          : jugglerPositions?.[source.juggler]?.yaw
+        if (!Number.isFinite(yaw)) {
+          throw new Error(`No juggler orientation is available for ${source.juggler}`)
+        }
+        to = clubCenterAtHand(
+          new Vector3(...catchPosition),
+          clubOrientationAtCatch(sourceHand, yaw, spinRotations, isPass),
+        ).toArray()
+      }
       const flightTime = (entry.height - dwellCatch - dwellThrow) * beatDuration
       const catchTime = (landingBeat - dwellCatch) * beatDuration
       const velocity = {
@@ -337,6 +377,7 @@ export function createEventGenerator({
         landingHand,
         landingBeat,
         height: entry.height,
+        isPass,
         motionScale,
         ballId,
         spawn,
@@ -344,6 +385,7 @@ export function createEventGenerator({
         to,
         velocity,
         flightTime,
+        spinRotations,
       })
 
       const arrivalsAtLanding = catchesByBeat.get(landingBeat) || []

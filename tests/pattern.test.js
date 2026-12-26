@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import * as THREE from 'three'
 import {
   normalizePattern,
   parseHandSequence,
@@ -9,13 +10,21 @@ import {
   createEventGenerator,
   getLookaheadBeatLimit,
   getPrecalculatedThrough,
+  throwSpinRotations,
 } from '../src/scheduler/precalculation.js'
 import {
   applyRolePermutationToMovement,
   resolveJugglerLayout,
 } from '../src/scene/juggler-layout.js'
+import { CLUB_GRIP_OFFSET } from '../src/constants.js'
+import { clubOrientationAtCatch } from '../src/props/club.js'
 
 const singleJuggler = normalizePattern('[[A, A3]]')
+
+test('uses one club rotation for selves and 1.25 for passes', () => {
+  assert.equal(throwSpinRotations('A', 'A'), 1)
+  assert.equal(throwSpinRotations('A', 'B'), 1.25)
+})
 
 function createPositions(jugglers = ['A']) {
   const launchPositions = {}
@@ -389,6 +398,7 @@ test('moving launch and catch anchors use the actual fractional dwell times', ()
     launchPositions: { A: { right: [[1, 0, 0]], left: [[1, 0, 0]] } },
     catchPositions: { A: { right: [[0, 0, 1]], left: [[0, 0, 1]] } },
   })
+
   const events = Array.from({ length: 4 }, () => generator.generateNextBeat()).flat()
   const firstThrow = events.find(event => event.type === 'throw' && event.beat === 0)
   const firstCatch = events.find(event => event.type === 'catch' && event.ballId === firstThrow.ballId)
@@ -401,6 +411,90 @@ test('moving launch and catch anchors use the actual fractional dwell times', ()
   assert.ok(Math.abs(
     firstThrow.from[0] + firstThrow.velocity.x * firstThrow.flightTime - firstThrow.to[0],
   ) < 1e-9)
+})
+
+test('aims a passing club grip at the receiving hand at its catch orientation', () => {
+  const pattern = normalizePattern('[[A,B3,3,3],[B,A3,3,3]]')
+  const { catchPositions } = createPositions(pattern.jugglers)
+  const jugglerPositions = { A: { yaw: 0 }, B: { yaw: Math.PI } }
+  const generator = createGenerator(pattern, {
+    propType: 'club',
+    jugglerPositions,
+    passLaunchPositions: createPositions(pattern.jugglers).launchPositions,
+    catchPositions,
+    dwellThrow: 1,
+  })
+  const events = Array.from({ length: 7 }, () => generator.generateNextBeat()).flat()
+  const passes = events.filter(event =>
+    event.type === 'throw' && event.juggler !== event.landingJuggler && event.beat < 6)
+  assert.equal(passes.length, 4)
+  for (const event of passes) {
+    const orientation = clubOrientationAtCatch(
+      event.hand, jugglerPositions[event.juggler].yaw, event.spinRotations, true,
+    )
+    const direction = new THREE.Vector3(0, 1, 0).applyQuaternion(orientation)
+    const grip = new THREE.Vector3(...event.to).addScaledVector(direction, -CLUB_GRIP_OFFSET)
+    const side = event.landingHand === 'R' ? 'right' : 'left'
+    assert.ok(grip.distanceTo(new THREE.Vector3(...catchPositions[event.landingJuggler][side][0])) < 1e-12)
+    const caught = events.find(candidate =>
+      candidate.type === 'catch' && candidate.ballId === event.ballId &&
+      candidate.beat === event.landingBeat)
+    assert.deepEqual(caught.position, event.to)
+  }
+})
+
+test('schedules club passes between jugglers at shoulder-stand heights', () => {
+  const pattern = normalizePattern('[[A,B3,3,3],[B,A3,3,3]]')
+  const { launchPositions, catchPositions } = createPositions(pattern.jugglers)
+  for (const positions of [launchPositions, catchPositions]) {
+    for (const side of ['right', 'left']) {
+      const [x, y, z] = positions.A[side][0]
+      positions.B[side] = [[x, y + 2.04, z]]
+    }
+  }
+  const generator = createGenerator(pattern, {
+    propType: 'club',
+    jugglerPositions: { A: { yaw: 0 }, B: { yaw: 0 } },
+    launchPositions,
+    passLaunchPositions: launchPositions,
+    catchPositions,
+    dwellThrow: 1,
+  })
+  const events = Array.from({ length: 30 }, () => generator.generateNextBeat()).flat()
+  const passes = events.filter(event => event.type === 'throw' && event.isPass)
+  assert.ok(passes.some(event => event.juggler === 'A'))
+  assert.ok(passes.some(event => event.juggler === 'B'))
+  for (const event of passes) {
+    assert.equal(event.to[1] > event.from[1], event.juggler === 'A')
+    const time = event.flightTime
+    const arrivalY = event.from[1] + event.velocity.y * time - 0.5 * 9.81 * time ** 2
+    assert.ok(Math.abs(arrivalY - event.to[1]) < 1e-12)
+  }
+  assert.equal(generator.allocatedBalls, 6)
+})
+
+test('uses the moving thrower orientation when aiming a club catch', () => {
+  const { movement } = resolveJugglerLayout(JSON.stringify({
+    period: 4,
+    poses: [
+      { beat: 0, jugglers: { A: { position: [0, 0, 0], yawDegrees: 0 } } },
+      { beat: 2, jugglers: { A: { position: [4, 0, 0], yawDegrees: 90 } } },
+    ],
+  }), ['A'])
+  const generator = createGenerator(singleJuggler, {
+    propType: 'club',
+    movement,
+    dwellThrow: 0.5,
+    dwellCatch: 0.5,
+    launchPositions: { A: { right: [[1, 0, 0]], left: [[1, 0, 0]] } },
+    catchPositions: { A: { right: [[0, 0, 1]], left: [[0, 0, 1]] } },
+  })
+  const event = generator.generateNextBeat().find(item => item.type === 'throw')
+  const orientation = clubOrientationAtCatch(event.hand, Math.PI / 8, event.spinRotations)
+  const direction = new THREE.Vector3(0, 1, 0).applyQuaternion(orientation)
+  const grip = new THREE.Vector3(...event.to).addScaledVector(direction, -CLUB_GRIP_OFFSET)
+  const hand = new THREE.Vector3(3 + Math.sin(3 * Math.PI / 8), 0, Math.cos(3 * Math.PI / 8))
+  assert.ok(grip.distanceTo(hand) < 1e-12)
 })
 
 test('schedules throws for jugglers omitted from later movement poses', () => {
@@ -488,6 +582,84 @@ test('throw dwell slows throw-side arm motions without changing catch preparatio
   assert.equal(preparation.time, 0.15 * 3 - preparation.duration)
   assert.equal(throwEvent.motionScale, 3)
   assert.equal(catchPreparation.duration, 0.15 * 0.35)
+})
+
+test('marks pass preparations separately from self preparations for both hands', () => {
+  const pattern = normalizePattern('[[A,B3,3,3],[B,A3,3,3]]')
+  const generator = createGenerator(pattern, { dwellThrow: 1 })
+  const events = Array.from({ length: 6 }, () => generator.generateNextBeat()).flat()
+  for (const juggler of pattern.jugglers) {
+    const preparations = events.filter(event => event.type === 'prepare' && event.juggler === juggler)
+    assert.deepEqual(preparations.map(event => [event.hand, event.isPass]), [
+      ['R', true], ['L', false], ['R', false],
+      ['L', true], ['R', false], ['L', false],
+    ])
+    for (const preparation of preparations) {
+      const release = events.find(event => event.type === 'throw' &&
+        event.juggler === juggler && event.beat === preparation.beat)
+      assert.equal(preparation.time + preparation.duration, release.time)
+    }
+  }
+})
+
+test('slows club pass preparation without starting before the club is caught', () => {
+  const pattern = normalizePattern('[[A,B3,3,3],[B,A3,3,3]]')
+  const positions = createPositions(pattern.jugglers)
+  const passLaunchPositions = Object.fromEntries(pattern.jugglers.map((juggler, index) => [
+    juggler, { right: [[index * 2 - 0.2, 1.5, 0.3]], left: [[index * 2 + 0.2, 1.5, 0.3]] },
+  ]))
+  const generator = createGenerator(pattern, {
+    propType: 'club',
+    jugglerPositions: { A: { yaw: 0 }, B: { yaw: Math.PI } },
+    passLaunchPositions,
+    dwellThrow: 1,
+  })
+  const events = Array.from({ length: 10 }, () => generator.generateNextBeat()).flat()
+  for (const preparation of events.filter(event => event.type === 'prepare')) {
+    const release = events.find(event => event.type === 'throw' &&
+      event.juggler === preparation.juggler && event.beat === preparation.beat)
+    if (preparation.isPass) {
+      assert.ok(Math.abs(preparation.duration - 0.4) < 1e-12)
+      const caught = events.filter(event => event.type === 'catch' &&
+        event.ballId === release.ballId && event.time <= release.time)
+        .sort((a, b) => b.time - a.time)[0]
+      if (caught) assert.ok(preparation.time >= caught.time)
+    } else {
+      assert.ok(Math.abs(preparation.duration - 0.175) < 1e-12)
+    }
+    const side = release.hand === 'R' ? 'right' : 'left'
+    const anchors = preparation.isPass ? passLaunchPositions : positions.launchPositions
+    assert.deepEqual(release.from, anchors[release.juggler][side][0])
+    assert.ok(Math.abs(preparation.time + preparation.duration - release.time) < 1e-12)
+  }
+})
+
+test('limits pass windup to the time a caught club is available', () => {
+  const pattern = normalizePattern('[[A,B3,3,3],[B,A3,3,3]]')
+  for (const dwellThrow of [0, 0.1]) {
+    const generator = createGenerator(pattern, {
+      propType: 'club',
+      jugglerPositions: { A: { yaw: 0 }, B: { yaw: Math.PI } },
+      passLaunchPositions: createPositions(pattern.jugglers).launchPositions,
+      dwellThrow,
+    })
+    const events = Array.from({ length: 5 }, () => generator.generateNextBeat()).flat()
+    const releases = events.filter(event => event.type === 'throw' && event.isPass && event.beat === 3)
+    assert.equal(releases.length, 2)
+    for (const release of releases) {
+      const caught = events.find(event => event.type === 'catch' &&
+        event.ballId === release.ballId && event.time <= release.time)
+      const preparation = events.find(event => event.type === 'prepare' &&
+        event.juggler === release.juggler && event.beat === release.beat)
+      assert.ok(caught)
+      if (dwellThrow === 0) {
+        assert.equal(preparation, undefined)
+      } else {
+        assert.ok(Math.abs(preparation.time - caught.time) < 1e-12)
+        assert.ok(Math.abs(preparation.duration - 0.05) < 1e-12)
+      }
+    }
+  }
 })
 
 test('rejects dwell values that leave no positive flight time', () => {

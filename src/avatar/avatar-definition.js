@@ -95,6 +95,14 @@ export function createDefaultHumanoid(shirtColor = 0x246775) {
   }
 }
 
+export function setShoulderStandPose(avatar) {
+  const left = avatar.bones.leftUpperLeg
+  const right = avatar.bones.rightUpperLeg
+  if (!left || !right) throw new Error('Shoulder stand requires both upper leg bones')
+  left.rotation.z += Math.PI / 12
+  right.rotation.z -= Math.PI / 12
+}
+
 export function attachVrmToHumanoid(vrm, avatarDefinition) {
   if (!vrm?.humanoid) return false
 

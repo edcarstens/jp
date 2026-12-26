@@ -75,7 +75,8 @@ body {
   margin: 0;
 }
 
-#pattern-form input {
+#pattern-form input,
+#pattern-form select {
   box-sizing: border-box;
   width: 100%;
   min-width: 0;

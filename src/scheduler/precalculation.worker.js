@@ -3,6 +3,7 @@ import {
   getLookaheadBeatLimit,
   getPrecalculatedThrough,
 } from './precalculation.js'
+import { CLUB_PASS_PREPARATION_FRACTION } from '../props/club.js'
 
 let generator
 let period
@@ -29,7 +30,10 @@ self.onmessage = event => {
       beatDuration = message.beatDuration
       dwellCatch = message.dwellCatch
       dwellThrow = message.dwellThrow
-      preparationFraction = message.preparationFraction * Math.max(1, dwellThrow)
+      const maxPreparationFraction = message.propType === 'club'
+        ? Math.max(message.preparationFraction, CLUB_PASS_PREPARATION_FRACTION)
+        : message.preparationFraction
+      preparationFraction = maxPreparationFraction * Math.max(1, dwellThrow)
       initialLeadTime = period * beatDuration * 10
       generator = createEventGenerator(message)
       requestedTime = 0

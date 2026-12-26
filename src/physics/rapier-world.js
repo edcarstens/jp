@@ -1,6 +1,6 @@
 import RAPIER from '@dimforge/rapier3d-compat'
 import * as THREE from 'three'
-import { BALL_RADIUS } from '../constants.js'
+import { BALL_RADIUS, CLUB_BODY_HALF_LENGTH, CLUB_GRIP_OFFSET, CLUB_HANDLE_LENGTH } from '../constants.js'
 
 export async function createPhysicsWorld(scene) {
   await RAPIER.init()
@@ -40,6 +40,51 @@ export async function createPhysicsWorld(scene) {
       )
       scene.add(mesh)
       return { body, colliderHandle: collider.handle, mesh, radius }
+    },
+    createClub(position, color = 0xe7bd75) {
+      const body = world.createRigidBody(
+        RAPIER.RigidBodyDesc.dynamic()
+          .setTranslation(position.x, position.y, position.z)
+          .setLinearDamping(0.02)
+          .setAngularDamping(0),
+      )
+      const collider = world.createCollider(
+        RAPIER.ColliderDesc.capsule(CLUB_BODY_HALF_LENGTH, 0.105)
+          .setSensor(true)
+          .setActiveEvents(RAPIER.ActiveEvents.COLLISION_EVENTS),
+        body,
+      )
+
+      const club = new THREE.Group()
+      const bodyMaterial = new THREE.MeshStandardMaterial({ color, roughness: 0.38 })
+      const knobMaterial = new THREE.MeshStandardMaterial({ color: 0x20283a, roughness: 0.5 })
+      const bodyGeometry = new THREE.CylinderGeometry(0.045, 0.105, CLUB_BODY_HALF_LENGTH, 20)
+      const top = new THREE.Mesh(bodyGeometry, bodyMaterial)
+      top.position.y = CLUB_BODY_HALF_LENGTH / 2
+      club.add(top)
+      const bottom = new THREE.Mesh(bodyGeometry, bodyMaterial)
+      bottom.position.y = -CLUB_BODY_HALF_LENGTH / 2
+      bottom.rotation.z = Math.PI
+      club.add(bottom)
+      const handle = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.045, 0.045, CLUB_HANDLE_LENGTH, 16),
+        knobMaterial,
+      )
+      handle.position.y = -CLUB_GRIP_OFFSET
+      club.add(handle)
+      const knob = new THREE.Mesh(
+        new THREE.SphereGeometry(0.07, 16, 10),
+        knobMaterial,
+      )
+      knob.position.y = -CLUB_GRIP_OFFSET - 0.144
+      club.add(knob)
+      scene.add(club)
+      return {
+        body,
+        colliderHandle: collider.handle,
+        mesh: club,
+        clubLength: CLUB_BODY_HALF_LENGTH + CLUB_GRIP_OFFSET + 0.144 + 0.07,
+      }
     },
     update(timestep) {
       world.timestep = timestep

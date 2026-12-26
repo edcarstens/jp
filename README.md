@@ -10,6 +10,10 @@ JP is a standalone Three.js viewer with a Rapier physics world and procedural hu
 
 Open the localhost URL printed by Vite. Build with `.\build.cmd`; run unit tests with `.\test.cmd`.
 
+## Publish on GitHub Pages
+
+In the repository's **Settings > Pages**, set **Source** to **GitHub Actions**. The Pages workflow builds and publishes the site on pushes to `main`, or can be run manually from the Actions tab. It publishes the built `dist` directory, not the Vite source files. For this repository, the site URL is `https://edcarstens.github.io/jp/`.
+
 ## MHN input
 
 Enter rows as a bracketed list. Each row starts with its source label, followed by one destination-and-height token per beat. Labels and throw tokens are unquoted:
@@ -43,6 +47,10 @@ Custom positions can be supplied with the `juggler_positions` URL query paramete
 
 `position` is `[x, y, z]`. `facing` is a `[x, y, z]` direction vector; its horizontal x/z components determine where the juggler faces. As an alternative, `yawDegrees` rotates around the vertical axis: 0 faces world +Z, and positive angles turn toward +X. Specify exactly one of `facing` or `yawDegrees`. A custom object must specify every juggler in the pattern and no others; when present, it replaces the default formation.
 
+For a shoulder stand, `shoulder_stand=B` gives juggler B a wider leg stance; use `juggler_positions` to position the upper juggler separately. For the default avatars, putting A at `[0,0,0]` and B at `[0,2.04,0]` with the same facing places B's feet on A's shoulders. This is a visual pose, not a balance or body-collision simulation.
+
+Add `scene=slide` for a playground slide with its top platform at `[0,2,0]`. This adds scenery only; set `juggler_positions` separately to put jugglers on the platform. For default avatars, a juggler at `[0,2.04,0]` stands on it. The slide does not affect prop physics.
+
 For moving patterns, `juggler_positions` can instead contain a repeating list of shared pose beats and a cycle length in beats:
 
 ```json
@@ -66,9 +74,21 @@ When movement and a role permutation are both specified, the movement period mus
 
 The hand sequence is a bracketed list of rows, with each row beginning with an MHN row label. For example, `[[A, R, L], [B, L, R]]` gives rows A and B different sequences. A simple hand entry is `R` or `L`. For a group row such as `A`, actor-specific entries can be used: `[[A, A0R, A1L, A2R, A3L, A4R, A0L, A1R, A2L, A3R, A4L]]`. At beat `i`, the sequence row matching that MHN row selects the source hand; a throw of height `h` lands on that destination row's sequence entry `(i + h) % sequence length`. MHN row label `A` matches juggler IDs `A0` through `A4`, so a row can describe throws by the whole group while the sequence selects each actor.
 
-Self-returns are automatically held when that hand has no intervening throw or catch before the scheduled return. Enable **Force throws instead of automatically holding self-returns** (`throwHolds`) to make those returns ballistic throws instead. Holds still count toward the ball count using their original heights. Increasing `dwell_throw` also spreads the throw preparation and follow-through motions over more beats; catch preparation continues to follow the catch timing. Forearm yaw is entered in degrees as a repeating sequence, for example `[0, 35, 10]`; angles apply to consecutive beats and repeat, while each catch pose mirrors that beat's release yaw. The default is `[20, -20]`. One beat defaults to 0.5 seconds and can be changed in the viewer. Dwell controls are measured in beats and default to `[dwell_catch, dwell_throw] = [0, 1]`.
+Self-returns are automatically held when that hand has no intervening throw or catch before the scheduled return. Enable **Force throws instead of automatically holding self-returns** (`throwHolds`) to make those returns ballistic throws instead. Holds still count toward the ball count using their original heights. Increasing `dwell_throw` also spreads the throw preparation and follow-through motions over more beats; catch preparation continues to follow the catch timing. For balls, forearm yaw is entered in degrees as a repeating sequence, for example `[0, 35, 10]`; angles apply to consecutive beats and repeat, while each catch pose mirrors that beat's release yaw. The default is `[20, -20]`. Clubs instead use fixed forearm angles aligned with their release directions. One beat defaults to 0.5 seconds and can be changed in the viewer. Dwell controls are measured in beats and default to `[dwell_catch, dwell_throw] = [0, 1]`.
 
 For a ballistic throw in beat `i` with height `h`, its scheduled launch is `(i + dwell_throw) * beatDuration`; its catch is `(i + h - dwell_catch) * beatDuration`. Its flight lasts `(h - dwell_catch - dwell_throw) * beatDuration`. Dwell values must be non-negative, and every ballistic throw must retain positive flight time. Holds do not launch or schedule a catch.
+
+The viewer can render balls or clubs. Select **Club** in the pattern settings or add `&prop=club` to the URL. Clubs have a body made of two mirrored tapered halves, a handle, and a knob. A held club follows the forearm and points forward when the arm is at rest. After a catch, its orientation eases toward the forearm over 0.25 seconds while the handle remains at the hand. Before a pass, the forearm and club dip 45 degrees downward and return to the release pose; the windup takes up to 0.8 beats at the default throw dwell, scales with longer dwell, and is limited by when the club becomes available. This is an animation, with the flight still scheduled ballistically. Self throws complete one rotation in angled vertical planes, while passes complete 1.25 rotations in a vertical plane straight ahead of the thrower. Club throws use the same MHN height and dwell scheduling as balls. At release, the club and forearm align with the spin plane.
+
+A three-club cascade is:
+
+```text
+[[A, A3]]
+```
+
+Open it with `?mhn=[[A,A3]]&prop=club`.
+
+For a single-juggler pattern, the camera is placed slightly above and to the left of the center-facing viewpoint. Add `view=overhead` to the URL for an aerial view of a formation, or `view=juggler` for a view from behind, above, and slightly to the right of the first juggler. The juggler view follows their position and facing and disables orbit controls.
 
 ## Scheduling model
 
