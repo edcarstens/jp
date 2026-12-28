@@ -38,6 +38,13 @@ The pattern can also be supplied in the URL with the `mhn` query parameter.
 
 The viewer rejects multiplexing, rows with different periods, source-hand conflicts, colliding landing slots, and patterns whose average throw height is not a whole number. The ball count is the sum of throw heights divided by the number of beats.
 
+Enable **catch sound** in the pattern settings for a short drum-like sound at
+each catch. It can be toggled during playback and is off by default. Add
+`sound=1` to the URL to enable it initially; browsers require a click or key
+press on the page before sound can start. If sound arrives after the visible
+catch, increase **Sound lead** to compensate for playback delay, including
+Bluetooth latency. The setting is in seconds and can be adjusted during playback.
+
 ## Juggler positions
 
 One juggler stands at the origin. Multiple jugglers are evenly spaced around a horizontal circle, with adjacent jugglers 3.5 world units apart and each facing inward. The default order is natural label order, so numbered jugglers such as `A0`–`A4` occupy consecutive positions by index, regardless of hand-sequence order.

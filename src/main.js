@@ -20,6 +20,7 @@ import {
 import { createColorPalette } from './visual/color-palette.js'
 import { createPlaygroundSlide } from './scene/playground-slide.js'
 import { setDefaultCameraView } from './scene/camera.js'
+import { createCatchSound, scheduleCatchSounds } from './audio/catch-sound.js'
 import { BALL_RADIUS } from './constants.js'
 import {
   clubAngularVelocity,
@@ -37,6 +38,9 @@ const patternSummary = document.querySelector('#pattern-summary')
 const patternInput = document.querySelector('#pattern')
 const handsInput = document.querySelector('#hands')
 const throwHoldsInput = document.querySelector('#throw-holds')
+const catchSoundInput = document.querySelector('#catch-sound')
+const soundLeadInput = document.querySelector('#sound-lead')
+const soundLeadValue = document.querySelector('#sound-lead-value')
 const forearmYawInput = document.querySelector('#forearm-yaw')
 const propTypeInput = document.querySelector('#prop-type')
 const beatInput = document.querySelector('#beat-duration')
@@ -72,6 +76,8 @@ keyLight.castShadow = true
 scene.add(keyLight)
 
 const queryParams = new URLSearchParams(location.search)
+catchSoundInput.checked = queryParams.get('sound') === '1'
+const catchSound = createCatchSound()
 const mhnParam = queryParams.get('mhn')
 if (mhnParam !== null) patternInput.value = mhnParam
 for (const [name, input] of [
@@ -499,6 +505,7 @@ const ballIdsByColliderHandle = new Map()
 const heldByHand = new Map()
 const clubCatchMotions = new Map()
 const bounceFlights = new Map()
+const scheduledCatchSounds = new Set()
 let collisionError
 let worker
 let settings
@@ -517,6 +524,8 @@ function handKey(juggler, hand) {
 }
 
 function clearPlayback() {
+  catchSound.stop()
+  scheduledCatchSounds.clear()
   if (worker) worker.terminate()
   worker = undefined
   for (const ball of balls.values()) {
@@ -649,11 +658,13 @@ async function startPattern(event) {
         if (!collisionError) status.textContent = playStatus
       } else if (message.type === 'error') {
         ready = false
+        catchSound.stop()
         status.textContent = `Precalculation failed: ${message.message || 'Worker reported an unspecified error'}`
       }
     }
     worker.onerror = error => {
       ready = false
+      catchSound.stop()
       const message = error.message || error.error?.message || 'Unreported worker exception'
       const location = error.filename ? ` (${error.filename}:${error.lineno || 0})` : ''
       console.error('Precalculation worker failed', error.error || error)
@@ -709,6 +720,7 @@ function applyEvent(event) {
   if (event.type === 'catch') {
     const ball = balls.get(event.ballId)
     if (!ball) throw new Error(`Catch event refers to unknown ball ${event.ballId}`)
+    scheduledCatchSounds.delete(event)
     bounceFlights.delete(event.ballId)
     ball.body.setTranslation({ x: event.position[0], y: event.position[1], z: event.position[2] }, true)
     ball.body.setGravityScale(0, true)
@@ -918,6 +930,30 @@ function advanceSimulation(targetTime) {
 
 form.addEventListener('submit', startPattern)
 
+function enableCatchSound() {
+  catchSound.setEnabled(true).catch(error => {
+    catchSoundInput.checked = false
+    console.error('Could not enable catch sound', error)
+    status.textContent = `Could not enable catch sound: ${error.message}`
+  })
+}
+
+catchSoundInput.addEventListener('change', () => {
+  if (catchSoundInput.checked) enableCatchSound()
+  else {
+    catchSound.setEnabled(false)
+    scheduledCatchSounds.clear()
+  }
+})
+soundLeadInput.addEventListener('input', () => {
+  soundLeadValue.textContent = Number(soundLeadInput.value).toFixed(2)
+})
+for (const type of ['pointerdown', 'keydown']) {
+  document.addEventListener(type, () => {
+    if (catchSoundInput.checked) enableCatchSound()
+  })
+}
+
 const clock = new THREE.Clock()
 function animate() {
   requestAnimationFrame(animate)
@@ -933,10 +969,17 @@ function animate() {
     const targetTime = Math.min(simulationTime + delta, generatedThrough)
     if (targetTime > simulationTime) {
       try {
+        scheduleCatchSounds(events, scheduledCatchSounds, {
+          targetTime,
+          generatedThrough,
+          lead: Number(soundLeadInput.value),
+          play: catchSound.play,
+        })
         advanceSimulation(targetTime)
       } catch (error) {
         console.error(error)
         ready = false
+        catchSound.stop()
         status.textContent = `Playback stopped: ${error.message}`
       }
     } else if (!collisionError) {
