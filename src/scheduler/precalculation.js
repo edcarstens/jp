@@ -88,8 +88,9 @@ export function getPrecalculatedThrough(
   )
 }
 
-export function throwSpinRotations(sourceJuggler, destinationJuggler) {
-  return sourceJuggler === destinationJuggler ? 1 : 1.25
+export function throwSpinRotations(sourceJuggler, destinationJuggler, height) {
+  if (sourceJuggler !== destinationJuggler) return Math.max(0, height - 2) + 0.25
+  return height === 1 ? 0 : Math.max(1, height - 2)
 }
 
 export function createEventGenerator({
@@ -125,21 +126,35 @@ export function createEventGenerator({
   ) {
     throw new Error('Catch and throw dwell times must be non-negative finite numbers')
   }
+  const dwellByHeight = new Map()
+  const dwellAdjustments = []
+  let minimumThrowDwell = dwellThrow
   for (const row of rows) {
     for (const [index, entry] of row.throws.entries()) {
       const hasThrownPhase = entry && (
         !entry.holdPhases?.length ||
         entry.holdPhases.some((isHold, beat) => beat % period === index && !isHold)
       )
-      if (
-        hasThrownPhase &&
-        entry.height > 0 &&
-        entry.height <= dwellCatch + dwellThrow
-      ) {
-        throw new Error(
-          `Throw height ${entry.height} leaves no flight time with these dwell values`,
-        )
+      if (!hasThrownPhase || entry.height <= 0 || dwellByHeight.has(entry.height)) continue
+      let catchDwell = dwellCatch
+      let throwDwell = dwellThrow
+      if (entry.height <= catchDwell + throwDwell) {
+        const smaller = Math.min(catchDwell, throwDwell)
+        if (smaller >= entry.height) {
+          throw new Error(
+            `Throw height ${entry.height} leaves no flight time even if the larger dwell is zero`,
+          )
+        }
+        const adjusted = (entry.height - smaller) * 0.7
+        if (throwDwell >= catchDwell) throwDwell = adjusted
+        else catchDwell = adjusted
+        if (entry.height - catchDwell - throwDwell <= 0) {
+          throw new Error(`Throw height ${entry.height} leaves no representable flight time`)
+        }
+        dwellAdjustments.push({ height: entry.height, dwellCatch: catchDwell, dwellThrow: throwDwell })
       }
+      minimumThrowDwell = Math.min(minimumThrowDwell, throwDwell)
+      dwellByHeight.set(entry.height, { dwellCatch: catchDwell, dwellThrow: throwDwell })
     }
   }
 
@@ -147,8 +162,6 @@ export function createEventGenerator({
   const availableAt = new Map()
   const catchesByBeat = new Map()
   const preparationDuration = beatDuration * preparationFraction
-  const motionScale = Math.max(1, dwellThrow)
-  const throwPreparationDuration = preparationDuration * motionScale
   let nextBeat = 0
   let allocatedBalls = 0
 
@@ -165,7 +178,6 @@ export function createEventGenerator({
   function generateNextBeat() {
     const beat = nextBeat++
     const patternTime = beat * beatDuration
-    const throwTime = patternTime + dwellThrow * beatDuration
     const events = []
 
     const arrivals = catchesByBeat.get(beat) || []
@@ -292,6 +304,10 @@ export function createEventGenerator({
 
       if (entry.height === 0) continue
 
+      const { dwellCatch: catchDwell, dwellThrow: throwDwell } = dwellByHeight.get(entry.height)
+      const throwTime = patternTime + throwDwell * beatDuration
+      const motionScale = Math.max(1, throwDwell)
+      const throwPreparationDuration = preparationDuration * motionScale
       const sourceKey = handKey(source.juggler, sourceHand)
       const heldBalls = heldBallsFor(source.juggler, sourceHand)
       let ballId = heldBalls.pop()
@@ -335,7 +351,7 @@ export function createEventGenerator({
         sourceHand,
         beat,
         movement,
-        beat + dwellThrow,
+        beat + throwDwell,
       )
       const catchPosition = positionForBeat(
         catchPositions,
@@ -343,13 +359,13 @@ export function createEventGenerator({
         landingHand,
         landingBeat,
         movement,
-        landingBeat - dwellCatch,
+        landingBeat - catchDwell,
       )
-      const spinRotations = throwSpinRotations(source.juggler, destination.juggler)
+      const spinRotations = throwSpinRotations(source.juggler, destination.juggler, entry.height)
       let to = catchPosition
       if (propType === 'club') {
         const yaw = movement
-          ? jugglerPoseAtBeat(movement, source.juggler, beat + dwellThrow).yaw
+          ? jugglerPoseAtBeat(movement, source.juggler, beat + throwDwell).yaw
           : jugglerPositions?.[source.juggler]?.yaw
         if (!Number.isFinite(yaw)) {
           throw new Error(`No juggler orientation is available for ${source.juggler}`)
@@ -359,8 +375,8 @@ export function createEventGenerator({
           clubOrientationAtCatch(sourceHand, yaw, spinRotations, isPass),
         ).toArray()
       }
-      const flightTime = (entry.height - dwellCatch - dwellThrow) * beatDuration
-      const catchTime = (landingBeat - dwellCatch) * beatDuration
+      const flightTime = (entry.height - catchDwell - throwDwell) * beatDuration
+      const catchTime = (landingBeat - catchDwell) * beatDuration
       const velocity = {
         x: (to[0] - from[0]) / flightTime,
         y: (to[1] - from[1] + 0.5 * gravity * flightTime ** 2) / flightTime,
@@ -405,6 +421,8 @@ export function createEventGenerator({
   }
 
   return {
+    dwellAdjustments,
+    minimumThrowDwell,
     get nextBeat() {
       return nextBeat
     },

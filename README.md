@@ -10,6 +10,12 @@ JP is a standalone Three.js viewer with a Rapier physics world and procedural hu
 
 Open the localhost URL printed by Vite. Build with `.\build.cmd`; run unit tests with `.\test.cmd`.
 
+## Camera controls
+
+Left-click and drag the scene to orbit the pattern: drag down for a higher
+view, or left to move the camera to the right. Use the mouse wheel to zoom and
+right-click and drag to pan. Orbit controls are disabled in `view=juggler` mode.
+
 ## Publish on GitHub Pages
 
 In the repository's **Settings > Pages**, set **Source** to **GitHub Actions**. The Pages workflow builds and publishes the site on pushes to `main`, or can be run manually from the Actions tab. It publishes the built `dist` directory, not the Vite source files. For this repository, the site URL is `https://edcarstens.github.io/jp/`.
@@ -76,9 +82,9 @@ The hand sequence is a bracketed list of rows, with each row beginning with an M
 
 Self-returns are automatically held when that hand has no intervening throw or catch before the scheduled return. Enable **Force throws instead of automatically holding self-returns** (`throwHolds`) to make those returns ballistic throws instead. Holds still count toward the ball count using their original heights. Increasing `dwell_throw` also spreads the throw preparation and follow-through motions over more beats; catch preparation continues to follow the catch timing. For balls, forearm yaw is entered in degrees as a repeating sequence, for example `[0, 35, 10]`; angles apply to consecutive beats and repeat, while each catch pose mirrors that beat's release yaw. The default is `[20, -20]`. Clubs instead use fixed forearm angles aligned with their release directions. One beat defaults to 0.5 seconds and can be changed in the viewer. Dwell controls are measured in beats and default to `[dwell_catch, dwell_throw] = [0, 1]`.
 
-For a ballistic throw in beat `i` with height `h`, its scheduled launch is `(i + dwell_throw) * beatDuration`; its catch is `(i + h - dwell_catch) * beatDuration`. Its flight lasts `(h - dwell_catch - dwell_throw) * beatDuration`. Dwell values must be non-negative, and every ballistic throw must retain positive flight time. Holds do not launch or schedule a catch.
+For a ballistic throw in beat `i` with height `h`, its scheduled launch is `(i + dwell_throw) * beatDuration`; its catch is `(i + h - dwell_catch) * beatDuration`. Its flight lasts `(h - dwell_catch - dwell_throw) * beatDuration`. Dwell values must be non-negative. If the configured dwell values leave no flight time for a throw, the viewer reduces the larger dwell for that throw to 70% of the time remaining after the smaller dwell. For example, height 1 with `[dwell_catch, dwell_throw] = [0, 1]` uses `[0, 0.7]`. Other throws keep their configured values, and the pattern status reports any adjustment. If even the smaller dwell is at least the throw height, the viewer reports an error instead. Holds do not launch or schedule a catch.
 
-The viewer can render balls or clubs. Select **Club** in the pattern settings or add `&prop=club` to the URL. Clubs have a body made of two mirrored tapered halves, a handle, and a knob. A held club follows the forearm and points forward when the arm is at rest. After a catch, its orientation eases toward the forearm over 0.25 seconds while the handle remains at the hand. Before a pass, the forearm and club dip 45 degrees downward and return to the release pose; the windup takes up to 0.8 beats at the default throw dwell, scales with longer dwell, and is limited by when the club becomes available. This is an animation, with the flight still scheduled ballistically. Self throws complete one rotation in angled vertical planes, while passes complete 1.25 rotations in a vertical plane straight ahead of the thrower. Club throws use the same MHN height and dwell scheduling as balls. At release, the club and forearm align with the spin plane.
+The viewer can render balls or clubs. Select **Club** in the pattern settings or add `&prop=club` to the URL. Clubs have a body made of two mirrored tapered halves, a handle, and a knob. A held club follows the forearm and points forward when the arm is at rest. After a catch, its orientation eases toward the forearm over 0.25 seconds while the handle remains at the hand. Before a pass, the forearm and club dip 45 degrees downward and return to the release pose; the windup takes up to 0.8 beats at the default throw dwell, scales with longer dwell, and is limited by when the club becomes available. This is an animation, with the flight still scheduled ballistically. Self throws rotate in angled vertical planes: height 1 has zero rotations, height 3 has one, and each higher height adds one. Height-2 selves are often holds; if thrown, they rotate once. Passes spin in a vertical plane straight ahead of the thrower: heights 1 and 2 use 0.25 rotations, height 3 uses 1.25, and each higher height adds one. Club throws use the same MHN height and dwell scheduling as balls. At release, the club and forearm align with the spin plane.
 
 A three-club cascade is:
 
@@ -88,7 +94,7 @@ A three-club cascade is:
 
 Open it with `?mhn=[[A,A3]]&prop=club`.
 
-For a single-juggler pattern, the camera is placed slightly above and to the left of the center-facing viewpoint. Add `view=overhead` to the URL for an aerial view of a formation, or `view=juggler` for a view from behind, above, and slightly to the right of the first juggler. The juggler view follows their position and facing and disables orbit controls.
+The default camera frames the jugglers and throws with less foreground floor. For a single juggler, it is placed slightly above and to the left of the center-facing viewpoint. Add `view=overhead` to the URL for an aerial view of a formation, or `view=juggler` for a view from behind, above, and slightly to the right of the first juggler. The juggler view follows their position and facing and disables orbit controls.
 
 ## Scheduling model
 

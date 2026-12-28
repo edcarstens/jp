@@ -10,21 +10,15 @@ import {
   createEventGenerator,
   getLookaheadBeatLimit,
   getPrecalculatedThrough,
-  throwSpinRotations,
 } from '../src/scheduler/precalculation.js'
 import {
   applyRolePermutationToMovement,
   resolveJugglerLayout,
 } from '../src/scene/juggler-layout.js'
 import { CLUB_GRIP_OFFSET } from '../src/constants.js'
-import { clubOrientationAtCatch } from '../src/props/club.js'
+import { clubAngularVelocity, clubOrientationAtCatch } from '../src/props/club.js'
 
 const singleJuggler = normalizePattern('[[A, A3]]')
-
-test('uses one club rotation for selves and 1.25 for passes', () => {
-  assert.equal(throwSpinRotations('A', 'A'), 1)
-  assert.equal(throwSpinRotations('A', 'B'), 1.25)
-})
 
 function createPositions(jugglers = ['A']) {
   const launchPositions = {}
@@ -56,6 +50,42 @@ function createGenerator(pattern, options = {}) {
     ...options,
   })
 }
+
+test('schedules height-dependent club rotations and catches', () => {
+  const selfRotations = [0, 1, 1, 2, 3, 4, 5]
+  const passRotations = [0.25, 0.25, 1.25, 2.25, 3.25, 4.25, 5.25]
+  for (let height = 1; height <= selfRotations.length; height++) {
+    for (const isPass of [false, true]) {
+      const notation = isPass
+        ? `[[A, B${height}], [B, A${height}]]`
+        : `[[A, A${height}]]`
+      const pattern = normalizePattern(notation, undefined, { throwHolds: true })
+      const positions = createPositions(pattern.jugglers)
+      const jugglerPositions = Object.fromEntries(pattern.jugglers.map(juggler => [juggler, { yaw: 0 }]))
+      const generator = createGenerator(pattern, {
+        propType: 'club', dwellThrow: 1, jugglerPositions,
+        ...positions, passLaunchPositions: positions.launchPositions,
+      })
+      const throws = generator.generateNextBeat().filter(event => event.type === 'throw')
+      assert.equal(throws.length, isPass ? 2 : 1)
+      const expected = (isPass ? passRotations : selfRotations)[height - 1]
+      for (const event of throws) {
+        assert.equal(event.spinRotations, expected)
+        const angularVelocity = clubAngularVelocity(event.hand, event.spinRotations, event.flightTime, 0, isPass)
+        assert.ok(Math.abs(Math.hypot(angularVelocity.x, angularVelocity.y, angularVelocity.z) *
+          event.flightTime / (2 * Math.PI) - expected) < 1e-12)
+        const orientation = clubOrientationAtCatch(event.hand, 0, expected, isPass)
+        const grip = new THREE.Vector3(...event.to).addScaledVector(
+          new THREE.Vector3(0, 1, 0).applyQuaternion(orientation), -CLUB_GRIP_OFFSET,
+        )
+        const side = event.landingHand === 'R' ? 'right' : 'left'
+        assert.ok(grip.distanceTo(new THREE.Vector3(...positions.catchPositions[event.landingJuggler][side][0])) < 1e-12)
+      }
+    }
+  }
+  const heldTwo = createGenerator(normalizePattern('[[A, A2]]'))
+  assert.equal(heldTwo.generateNextBeat().some(event => event.type === 'hold'), true)
+})
 
 test('parses bare-label multi-row MHN and infers its ball count', () => {
   const pattern = normalizePattern('[[AL, AR2, AL3], [AR, AR3, AL2]]')
@@ -353,10 +383,6 @@ test('allows one-beat holds within a longer pattern at the default throw dwell',
 
   assert.equal(events.some(event => event.type === 'hold' && event.juggler === 'A' && event.hand === 'L'), true)
   assert.equal(generator.allocatedBalls, 9)
-  assert.throws(
-    () => createGenerator(normalizePattern('[[A, A1]]'), { dwellThrow: 1 }),
-    /leaves no flight time/,
-  )
 })
 
 test('the two-juggler passing example keeps recycling its six balls', () => {
@@ -662,11 +688,75 @@ test('limits pass windup to the time a caught club is available', () => {
   }
 })
 
-test('rejects dwell values that leave no positive flight time', () => {
+test('adjusts only short throws and preserves the timing of longer throws', () => {
+  const pattern = normalizePattern('[[A, A5, A3, A1]]')
+  const generator = createGenerator(pattern, { dwellThrow: 1 })
+  const events = Array.from({ length: 30 }, () => generator.generateNextBeat()).flat()
+  const throws = events.filter(event => event.type === 'throw')
+  assert.deepEqual(generator.dwellAdjustments, [{ height: 1, dwellCatch: 0, dwellThrow: 0.7 }])
+  assert.equal(generator.minimumThrowDwell, 0.7)
+  for (const event of throws) {
+    const dwell = event.height === 1 ? 0.7 : 1
+    assert.ok(Math.abs(event.time - (event.beat + dwell) * 0.5) < 1e-12)
+    assert.ok(Math.abs(event.flightTime - (event.height - dwell) * 0.5) < 1e-12)
+    const catchEvent = events.find(candidate => candidate.type === 'catch' &&
+      candidate.ballId === event.ballId && candidate.beat === event.landingBeat)
+    if (catchEvent) assert.ok(Math.abs(catchEvent.time - event.time - event.flightTime) < 1e-12)
+  }
+  assert.equal(generator.allocatedBalls, pattern.ballCount)
+})
+
+test('reduces the larger catch dwell without changing throw dwell', () => {
+  const generator = createGenerator(normalizePattern('[[A, A1]]'), {
+    dwellCatch: 0.8,
+    dwellThrow: 0.6,
+  })
+  const events = Array.from({ length: 3 }, () => generator.generateNextBeat()).flat()
+  const firstThrow = events.find(event => event.type === 'throw' && event.beat === 0)
+  const firstCatch = events.find(event => event.type === 'catch' && event.ballId === firstThrow.ballId)
+  assert.ok(Math.abs(generator.dwellAdjustments[0].dwellCatch - 0.28) < 1e-12)
+  assert.equal(generator.dwellAdjustments[0].dwellThrow, 0.6)
+  assert.equal(generator.minimumThrowDwell, 0.6)
+  assert.ok(Math.abs(firstThrow.time - 0.3) < 1e-12)
+  assert.ok(Math.abs(firstCatch.time - 0.36) < 1e-12)
+  assert.ok(Math.abs(firstThrow.flightTime - 0.06) < 1e-12)
+})
+
+test('preserves a short throw dwell when it already leaves flight time', () => {
+  const generator = createGenerator(normalizePattern('[[A, A1]]'), { dwellThrow: 0.8 })
+  const release = generator.generateNextBeat().find(event => event.type === 'throw')
+  assert.deepEqual(generator.dwellAdjustments, [])
+  assert.equal(generator.minimumThrowDwell, 0.8)
+  assert.equal(release.time, 0.4)
+})
+
+test('samples moving anchors at adjusted release and catch times', () => {
+  const { movement } = resolveJugglerLayout(JSON.stringify({
+    period: 4,
+    poses: [
+      { beat: 0, jugglers: { A: { position: [0, 0, 0], yawDegrees: 0 } } },
+      { beat: 2, jugglers: { A: { position: [4, 0, 0], yawDegrees: 0 } } },
+    ],
+  }), ['A'])
+  const positions = { A: { right: [[0, 0, 0]], left: [[0, 0, 0]] } }
+  for (const [dwellCatch, dwellThrow, releaseBeat, catchBeat] of [
+    [0, 1, 0.7, 1],
+    [0.8, 0.6, 0.6, 0.72],
+  ]) {
+    const generator = createGenerator(normalizePattern('[[A, A1]]'), {
+      movement, dwellCatch, dwellThrow, launchPositions: positions, catchPositions: positions,
+    })
+    const release = generator.generateNextBeat().find(event => event.type === 'throw')
+    assert.ok(Math.abs(release.from[0] - 2 * releaseBeat) < 1e-12)
+    assert.ok(Math.abs(release.to[0] - 2 * catchBeat) < 1e-12)
+  }
+})
+
+test('rejects dwell values when reducing only the larger cannot leave flight time', () => {
   assert.throws(() => createGenerator(singleJuggler, {
-    dwellCatch: 1,
-    dwellThrow: 2,
-  }), /leaves no flight time/)
+    dwellCatch: 3,
+    dwellThrow: 4,
+  }), /even if the larger dwell is zero/)
 })
 
 test('lookahead compensates for dwell and preparation without exceeding ten periods', () => {
@@ -678,6 +768,15 @@ test('lookahead compensates for dwell and preparation without exceeding ten peri
   )
   assert.ok(generatedThrough >= desiredEndTime - 1e-6)
   assert.ok(generatedThrough <= desiredEndTime)
+})
+
+test('lookahead accounts for an earlier adjusted throw preparation', () => {
+  const generator = createGenerator(normalizePattern('[[A, A5, A3, A1]]'), { dwellThrow: 1 })
+  generator.generateNextBeat()
+  generator.generateNextBeat()
+  const boundary = getPrecalculatedThrough(generator.nextBeat, 0.5, 0, generator.minimumThrowDwell, 0.35)
+  const earliest = Math.min(...generator.generateNextBeat().map(event => event.time))
+  assert.ok(boundary < earliest)
 })
 
 test('yaw-indexed hand positions follow and repeat the yaw sequence', () => {

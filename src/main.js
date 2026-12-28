@@ -18,6 +18,7 @@ import {
 } from './scene/juggler-layout.js'
 import { createColorPalette } from './visual/color-palette.js'
 import { createPlaygroundSlide } from './scene/playground-slide.js'
+import { setDefaultCameraView } from './scene/camera.js'
 import { BALL_RADIUS } from './constants.js'
 import {
   clubAngularVelocity,
@@ -320,20 +321,7 @@ function fitCamera(jugglerPositions, movement) {
     camera.position.set(9, 10, 16)
     return
   }
-  if (positions.length === 1) {
-    camera.position.set(center.x - 2.5, center.y + 5, center.z + 10)
-    return
-  }
-
-  const horizontalHalfFov = Math.atan(
-    Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2) * camera.aspect,
-  )
-  const distance = Math.max(10, (spread + 1.5) / Math.tan(horizontalHalfFov) * 1.12)
-  camera.position.set(
-    center.x,
-    center.y + 1.6 + distance * Math.tan(THREE.MathUtils.degToRad(30)),
-    center.z + distance,
-  )
+  setDefaultCameraView(camera, controls.target, center, spread, positions.length === 1)
 }
 
 function updateJugglerCamera() {
@@ -605,7 +593,12 @@ async function startPattern(event) {
     })
     worker.onmessage = messageEvent => {
       const message = messageEvent.data
-      if (message.type === 'events') {
+      if (message.type === 'dwellAdjusted') {
+        const adjustments = message.adjustments.map(adjustment =>
+          `height ${adjustment.height}: [${Number(adjustment.dwellCatch.toPrecision(8))}, ${Number(adjustment.dwellThrow.toPrecision(8))}]`)
+        playStatus += ` · adjusted dwell ${adjustments.join('; ')}`
+        patternSummary.textContent += ' · dwell adjusted'
+      } else if (message.type === 'events') {
         events.push(...message.events)
       } else if (message.type === 'progress') {
         generatedThrough = message.generatedThrough
@@ -733,7 +726,7 @@ function applyEvent(event) {
     ball.body.setGravityScale(1, true)
     ball.body.setLinvel(event.velocity, true)
     if (propType === 'club') {
-      const rotations = event.spinRotations ?? 1
+      const rotations = event.spinRotations
       const flightTime = event.flightTime ?? 1
       const yaw = avatarContexts.get(event.juggler).root.rotation.y
       ball.body.setRotation(releaseClubOrientation(event.hand, yaw, event.isPass), true)

@@ -3,6 +3,8 @@
 These are the patterns and viewer features explored in this session. Start the
 viewer with `.\dev.cmd`, then open the links below. The links use
 `localhost:5175`; substitute the port printed by Vite if it differs.
+The published viewer is at [edcarstens.github.io/jp](https://edcarstens.github.io/jp/);
+the same query parameters work there.
 
 Unless otherwise noted, the examples use the default hand sequence `R,L`,
 forearm yaw `20,-20`, 0.5 seconds per beat, and dwell `[catch, throw] = [0, 1]`.
@@ -26,14 +28,40 @@ necessarily free of collisions in a particular formation.
   a period boundary.
 - Moving formations use a period and beat-numbered poses. Every juggler is
   required at beat 0; later poses may omit jugglers. Each juggler's poses are
-  interpolated independently. Movement and MHN periods must match when a
+  interpolated independently. Beats may be any finite fractional values,
+  starting at 0 and increasing strictly below the period; they are not
+  restricted to tenths. Movement and MHN periods must match when a
   role permutation is used; the viewer interpolates the end of each role's
-  path to the starting pose of the next role.
+  path to the starting pose of the next role. A movement-speed warning is
+  non-blocking and currently samples only the first two role boundaries, so
+  it is not a comprehensive speed or continuity check.
 - Self-returns may be held automatically. In the feed below, `AR1` is a
   one-beat hold, not a self throw. A hold-validation issue encountered while
   constructing the feed was fixed.
 
 See [README.md](README.md) for the input syntax and scheduling details.
+
+## Clubs and camera views
+
+- Select **Club** or use `prop=club`. The club has a black handle and knob
+  and a body made of two mirrored tapered halves. The default example is a
+  [three-club cascade](<https://edcarstens.github.io/jp/?prop=club>).
+- Self throws complete one spin in mirrored vertical planes angled 45 degrees
+  relative to the juggler. The right-hand release points left and the
+  left-hand release points right; their spin polarities differ so both clubs
+  initially rotate upward. The forearm and club align with the release plane.
+- Passes complete 1.25 spins in a vertical plane straight ahead of the
+  thrower rather than in the angled self-throw planes. Before a pass, the
+  forearm and club dip 45 degrees and return to release. At default dwell the
+  windup takes up to 0.8 beats, shortened when the club is not yet available.
+  The windup is visual; flight is still ballistic.
+- A caught club eases from its airborne orientation toward the forearm over
+  0.25 seconds while its grip stays at the hand. The catch target accounts for
+  the club's predicted orientation, and club angular damping is disabled so
+  the scheduled rotations match the physics.
+- `view=overhead` shows an aerial view. `view=juggler` follows the first
+  juggler from behind, above, and slightly to their right; orbit controls are
+  disabled in this view.
 
 ## Two-juggler three-count: clubs
 
@@ -66,9 +94,12 @@ feet rest on A's shoulders.
 
 [Open the shoulder stand on a slide](<http://localhost:5175/?mhn=%5B%5BA%2CB3%2C3%2C3%5D%2C%5BB%2CA3%2C3%2C3%5D%5D&prop=club&shoulder_stand=B&scene=slide&juggler_positions=%7B%22A%22%3A%7B%22position%22%3A%5B0%2C2.04%2C0%5D%2C%22yawDegrees%22%3A0%7D%2C%22B%22%3A%7B%22position%22%3A%5B0%2C4.08%2C0%5D%2C%22yawDegrees%22%3A0%7D%7D>)
 
+[Open the published slide example](<https://edcarstens.github.io/jp/?mhn=%5B%5BA%2CB3%2C3%2C3%5D%2C%5BB%2CA3%2C3%2C3%5D%5D&prop=club&shoulder_stand=B&scene=slide&juggler_positions=%7B%22A%22%3A%7B%22position%22%3A%5B0%2C2.04%2C0%5D%2C%22yawDegrees%22%3A0%7D%2C%22B%22%3A%7B%22position%22%3A%5B0%2C4.08%2C0%5D%2C%22yawDegrees%22%3A0%7D%7D>)
+
 The viewer reports a club overlap for this formation, and it does not check
 for clubs crossing the jugglers' bodies. The shoulder stand is a visual pose
-rather than a balance simulation; the slide is scenery only.
+rather than a balance simulation; the slide is scenery only. Its platform is
+at height 2, and the example positions A at height 2.04 and B at 4.08.
 
 ## The Weave: four jugglers
 
@@ -228,7 +259,18 @@ and role permutation express this 18-ball pattern:
 - Continue exploring Feasts with larger groups; festivals may have around
   ten jugglers in a circle.
 
-The repository was connected to GitHub and the initial license commit
-merged and pushed earlier. Subsequent viewer and notation changes were
-left uncommitted. The latest full test run passed 43 tests, and the
-production build succeeded.
+## Publishing and validation
+
+- GitHub Free supports one user Pages site and one project site per public
+  repository. This project is published at
+  [edcarstens.github.io/jp](https://edcarstens.github.io/jp/).
+- The first deployment served the Vite source directly. Its
+  `/src/main.js` URL returned 404 under the project site, and source imports
+  also require Vite's build step. The fix builds `dist` with relative asset
+  paths (`base: './'` in [vite.config.js](vite.config.js)).
+- In repository **Settings > Pages**, choose **GitHub Actions** as the source.
+  The [Pages workflow](.github/workflows/pages.yml) installs dependencies, runs
+  tests, builds, and deploys on pushes to `main` or manual runs.
+- The production build was verified at the `/jp/` path, including its
+  scheduler worker, and the published club viewer was checked in a browser.
+  The last full test run in this session passed 66 tests and the build passed.

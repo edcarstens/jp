@@ -10,6 +10,7 @@ let period
 let beatDuration
 let dwellCatch
 let dwellThrow
+let minimumThrowDwell
 let preparationFraction
 let requestedTime = 0
 let initialLeadTime
@@ -36,6 +37,10 @@ self.onmessage = event => {
       preparationFraction = maxPreparationFraction * Math.max(1, dwellThrow)
       initialLeadTime = period * beatDuration * 10
       generator = createEventGenerator(message)
+      minimumThrowDwell = generator.minimumThrowDwell
+      if (generator.dwellAdjustments.length) {
+        self.postMessage({ type: 'dwellAdjusted', adjustments: generator.dwellAdjustments })
+      }
       requestedTime = 0
       pendingEvents = []
       readySent = false
@@ -62,7 +67,7 @@ function generateChunk() {
       period,
       beatDuration,
       dwellCatch,
-      dwellThrow,
+      minimumThrowDwell,
       preparationFraction,
     )
     const generatedEvents = []
@@ -82,7 +87,7 @@ function generateChunk() {
         generator.nextBeat,
         beatDuration,
         dwellCatch,
-        dwellThrow,
+        minimumThrowDwell,
         preparationFraction,
       ),
     )

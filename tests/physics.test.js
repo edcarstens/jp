@@ -233,10 +233,10 @@ test('predicts a club orientation after its scheduled flight', async () => {
     club.body.setGravityScale(0, true)
     for (const yaw of [0, Math.PI / 2]) {
       for (const hand of ['R', 'L']) {
-        for (const [rotations, isPass] of [[1, false], [1.25, true]]) {
+        for (const [rotations, isPass] of [[0, false], [1, false], [4, false], [0.25, true], [1.25, true], [4.25, true]]) {
           club.body.setRotation(releaseClubOrientation(hand, yaw, isPass), true)
           club.body.setAngvel(clubAngularVelocity(hand, rotations, 1, yaw, isPass), true)
-          for (let step = 0; step < 100; step++) physics.update(0.01)
+          for (let step = 0; step < 1000; step++) physics.update(0.001)
           const actual = new THREE.Quaternion().copy(club.body.rotation()).normalize()
           const expected = clubOrientationAtCatch(hand, yaw, rotations, isPass)
           assert.ok(actual.angleTo(expected) < 1e-3)
