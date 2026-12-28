@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import * as THREE from 'three'
-import { createDefaultHumanoid, setShoulderStandPose } from '../src/avatar/avatar-definition.js'
+import { ballPalmPosition, createDefaultHumanoid, setShoulderStandPose } from '../src/avatar/avatar-definition.js'
 import { AnimationEngine } from '../src/animation/animation-engine.js'
 import { createPhysicsWorld } from '../src/physics/rapier-world.js'
 import {
@@ -17,7 +17,221 @@ import {
   interpolateClubCatchOrientation,
   releaseClubOrientation,
 } from '../src/props/club.js'
-import { CLUB_GRIP_OFFSET } from '../src/constants.js'
+import { BALL_RADIUS, CLUB_GRIP_OFFSET } from '../src/constants.js'
+import { solveBounce } from '../src/physics/bounce.js'
+
+test('places balls at both middle-finger joints as the avatar and hands move', () => {
+  const avatar = createDefaultHumanoid()
+  const animation = new AnimationEngine(avatar)
+  avatar.root.position.set(1, 0.3, -2)
+  for (const yaw of [0, Math.PI / 2]) {
+    avatar.root.rotation.y = yaw
+    for (const side of ['left', 'right']) {
+      for (const pose of [{ flex: -Math.PI / 2, yaw: 0.35 }, { flex: -0.68, yaw: -0.35 }]) {
+        animation.setArmPose(side, pose)
+        const hand = avatar.bones[`${side}Hand`]
+        const palm = hand.children.find(child => child.isMesh)
+        const localBall = hand.worldToLocal(ballPalmPosition(avatar, side, BALL_RADIUS))
+        const joint = avatar.bones[`${side}MiddleProximal`].position
+        assert.ok(Math.abs(localBall.x - joint.x) < 1e-9)
+        assert.ok(Math.abs(localBall.z - joint.z) < 1e-9)
+        assert.ok(Math.abs(localBall.y - BALL_RADIUS -
+          (palm.position.y + palm.geometry.parameters.height / 2)) < 1e-9)
+      }
+    }
+  }
+})
+
+test('locates palms when a model has a different hand bone axis', () => {
+  const hand = new THREE.Bone()
+  hand.rotation.y = Math.PI / 3
+  const index = new THREE.Bone()
+  const little = new THREE.Bone()
+  index.position.set(0.16, 0, -0.06)
+  little.position.set(0.16, 0, 0.06)
+  hand.add(index, little)
+  const avatar = { bones: { leftHand: hand, leftIndexProximal: index, leftLittleProximal: little } }
+  const localBall = hand.worldToLocal(ballPalmPosition(avatar, 'left', BALL_RADIUS))
+  assert.ok(Math.abs(localBall.x - 0.16) < 1e-9)
+  assert.ok(Math.abs(localBall.y - BALL_RADIUS - 0.0275) < 1e-9)
+  assert.ok(Math.abs(localBall.z) < 1e-9)
+})
+
+test('curls fingers and thumbs toward the ball without moving its anchor', () => {
+  const avatar = createDefaultHumanoid()
+  const animation = new AnimationEngine(avatar)
+  for (const side of ['left', 'right']) {
+    const anchor = ballPalmPosition(avatar, side, BALL_RADIUS)
+    const fingers = ['Thumb', 'Index', 'Middle', 'Ring', 'Little']
+    const joints = fingers.map(finger => avatar.bones[`${side}${finger}Proximal`])
+    const rests = joints.map(joint => joint.quaternion.clone())
+    const tips = () => fingers.map(finger => {
+      const distal = avatar.bones[`${side}${finger}Distal`]
+      return distal.localToWorld(new THREE.Vector3(0, -0.09, 0))
+    })
+    const open = tips()
+    animation.setFingerGrip(side, 1)
+    assert.ok(ballPalmPosition(avatar, side, BALL_RADIUS).distanceTo(anchor) < 1e-10)
+    for (const [index, tip] of tips().entries()) {
+      assert.ok(tip.distanceTo(anchor) < open[index].distanceTo(anchor), fingers[index])
+    }
+    animation.setFingerGrip(side, 0)
+    for (const [index, joint] of joints.entries()) {
+      assert.ok(joint.quaternion.angleTo(rests[index]) < 1e-7)
+    }
+    for (const [index, tip] of tips().entries()) {
+      assert.ok(tip.distanceTo(open[index]) < 1e-10)
+    }
+  }
+})
+
+test('curls a hand whose fingers point along a different bone axis', () => {
+  const hand = new THREE.Bone()
+  hand.rotation.y = Math.PI / 3
+  const bones = { leftHand: hand }
+  for (const [index, finger] of ['Thumb', 'Index', 'Middle', 'Ring', 'Little'].entries()) {
+    const proximal = new THREE.Bone()
+    proximal.position.set(0.16, 0, (index - 2) * 0.045)
+    const distal = new THREE.Bone()
+    distal.position.x = 0.09
+    proximal.add(distal)
+    hand.add(proximal)
+    bones[`left${finger}Proximal`] = proximal
+    bones[`left${finger}Distal`] = distal
+  }
+  const avatar = { bones }
+  const animation = new AnimationEngine(avatar)
+  const distal = bones.leftIndexDistal
+  const open = distal.localToWorld(new THREE.Vector3(0.09, 0, 0))
+  animation.setFingerGrip('left', 1)
+  const closed = distal.localToWorld(new THREE.Vector3(0.09, 0, 0))
+  assert.ok(closed.y > open.y + 0.05)
+  animation.setFingerGrip('left', 0)
+  assert.ok(distal.localToWorld(new THREE.Vector3(0.09, 0, 0)).distanceTo(open) < 1e-10)
+})
+
+test('grip motions reach the catch and open after an immediate throw', () => {
+  const avatar = createDefaultHumanoid()
+  const animation = new AnimationEngine(avatar)
+  const initial = avatar.bones.leftIndexProximal.quaternion.clone()
+  animation.scheduleFingerGrip('left', 1, 0.88, 0.12)
+  animation.updateFingerGrip('left', 0.94)
+  assert.ok(Math.abs(animation.fingerGrips.left.value - 0.5) < 1e-10)
+  animation.scheduleFingerGrip('left', 1, 1, 0.12)
+  animation.scheduleFingerGrip('left', 0, 1, 0.12)
+  animation.updateFingerGrip('left', 1)
+  assert.equal(animation.fingerGrips.left.value, 1)
+  animation.updateFingerGrip('left', 1.06)
+  assert.ok(Math.abs(animation.fingerGrips.left.value - 0.5) < 1e-10)
+  animation.updateFingerGrip('left', 1.12)
+  assert.ok(animation.fingerGrips.left.value < 1e-10)
+  assert.ok(avatar.bones.leftIndexProximal.quaternion.angleTo(initial) < 1e-7)
+})
+
+test('grip motions can reverse smoothly and reset to the original pose', () => {
+  const avatar = createDefaultHumanoid()
+  const animation = new AnimationEngine(avatar)
+  const initial = avatar.bones.rightIndexProximal.quaternion.clone()
+  animation.scheduleFingerGrip('right', 1, 0, 0.12)
+  animation.updateFingerGrip('right', 0.12)
+  animation.scheduleFingerGrip('right', 0, 0.12, 0.12)
+  animation.scheduleFingerGrip('right', 1, 0.18, 0.12)
+  animation.updateFingerGrip('right', 0.18)
+  assert.ok(Math.abs(animation.fingerGrips.right.value - 0.5) < 1e-10)
+  animation.updateFingerGrip('right', 0.3)
+  assert.ok(Math.abs(animation.fingerGrips.right.value - 1) < 1e-10)
+  animation.resetFingerGrip('right')
+  assert.ok(avatar.bones.rightIndexProximal.quaternion.angleTo(initial) < 1e-7)
+})
+
+test('solves rising and falling single bounces with the requested endpoint', () => {
+  const base = {
+    from: [0, 1.5, 0], to: [1, 1.8, -0.5], radius: 0.09, gravity: 9.81,
+    restitution: 1, friction: 0.2, spin: [1, 0, 5],
+  }
+  for (const duration of [0.7, 1]) {
+    const solution = solveBounce({ ...base, duration })
+    const remaining = duration - solution.time
+    assert.ok(solution.velocity.y <= 0)
+    assert.ok(solution.time > 0 && remaining > 0)
+    assert.ok(Math.abs(solution.position[1] - base.radius) < 1e-12)
+    const end = [
+      solution.position[0] + solution.reboundVelocity.x * remaining,
+      base.radius + solution.reboundVelocity.y * remaining - 0.5 * base.gravity * remaining ** 2,
+      solution.position[2] + solution.reboundVelocity.z * remaining,
+    ]
+    for (let axis = 0; axis < 3; axis++) {
+      assert.ok(Math.abs(end[axis] - base.to[axis]) < 1e-9)
+    }
+    const catchVelocity = solution.reboundVelocity.y - base.gravity * remaining
+    assert.equal(catchVelocity > 0, duration === 0.7)
+  }
+  assert.throws(() => solveBounce({ ...base, to: [1, 0.1, 0], duration: 0.7 }), /No downward/)
+  assert.throws(() => solveBounce({ ...base, duration: 1, restitution: 0 }), /restitution/)
+})
+
+test('solves lift bounces that reach the catch while rising or falling', () => {
+  const base = {
+    from: [0, 1.5, 0], to: [1, 1.8, -0.5], radius: 0.09, gravity: 9.81,
+    restitution: 1, friction: 0.2, spin: [1, 0, 5], direction: 'up',
+  }
+  for (const duration of [1.4, 1.5]) {
+    const solution = solveBounce({ ...base, duration })
+    const remaining = duration - solution.time
+    const impactY = solution.velocity.y - base.gravity * solution.time
+    assert.ok(solution.velocity.y > 0)
+    assert.ok(impactY < 0 && solution.reboundVelocity.y > 0)
+    assert.ok(solution.time > solution.velocity.y / base.gravity && remaining > 0)
+    assert.ok(Math.abs(base.from[1] + solution.velocity.y * solution.time -
+      0.5 * base.gravity * solution.time ** 2 - base.radius) < 1e-9)
+    assert.ok(Math.abs(solution.position[0] + solution.reboundVelocity.x * remaining - base.to[0]) < 1e-9)
+    assert.ok(Math.abs(solution.position[2] + solution.reboundVelocity.z * remaining - base.to[2]) < 1e-9)
+    assert.ok(Math.abs(base.radius + solution.reboundVelocity.y * remaining -
+      0.5 * base.gravity * remaining ** 2 - base.to[1]) < 1e-9)
+    assert.equal(solution.reboundVelocity.y - base.gravity * remaining > 0, duration === 1.4)
+  }
+  assert.throws(() => solveBounce({ ...base, duration: 0.5 }), /No upward/)
+  assert.throws(() => solveBounce({ ...base, duration: 1.2 }), /No upward/)
+  assert.throws(() => solveBounce({ ...base, duration: 1.5, direction: 'sideways' }), /direction/)
+  const withSpin = solveBounce({ ...base, duration: 1.5 })
+  const withoutSpin = solveBounce({ ...base, duration: 1.5, spin: [0, 0, 0] })
+  assert.notEqual(withSpin.reboundVelocity.x, withoutSpin.reboundVelocity.x)
+})
+
+test('bounce friction couples spin and horizontal rebound and obeys the impulse limit', () => {
+  const base = {
+    from: [0, 1.5, 0], to: [1, 1.8, -0.5], duration: 1,
+    radius: 0.09, gravity: 9.81, restitution: 0.8, spin: [1, 0, 5],
+  }
+  const frictionless = solveBounce({ ...base, friction: 0 })
+  assert.equal(frictionless.reboundVelocity.x, frictionless.velocity.x)
+  assert.equal(frictionless.reboundVelocity.z, frictionless.velocity.z)
+  assert.deepEqual(frictionless.reboundSpin, { x: 1, y: 0, z: 5 })
+  const friction = 0.2
+  const solution = solveBounce({ ...base, friction })
+  const dx = solution.reboundVelocity.x - solution.velocity.x
+  const dz = solution.reboundVelocity.z - solution.velocity.z
+  assert.ok(Math.hypot(dx, dz) > 0)
+  const normalImpulse = (1 + base.restitution) *
+    (base.gravity * solution.time - solution.velocity.y)
+  assert.ok(Math.hypot(dx, dz) <= friction * normalImpulse + 1e-10)
+  assert.ok(Math.abs(solution.reboundVelocity.y -
+    base.restitution * (base.gravity * solution.time - solution.velocity.y)) < 1e-10)
+  assert.ok(Math.abs(solution.reboundSpin.x - (base.spin[0] - 2.5 * dz / base.radius)) < 1e-10)
+  assert.ok(Math.abs(solution.reboundSpin.z - (base.spin[2] + 2.5 * dx / base.radius)) < 1e-10)
+  const impactY = solution.velocity.y - base.gravity * solution.time
+  const energyBefore = 0.5 * (solution.velocity.x ** 2 + impactY ** 2 + solution.velocity.z ** 2) +
+    0.2 * base.radius ** 2 * (base.spin[0] ** 2 + base.spin[2] ** 2)
+  const energyAfter = 0.5 * (solution.reboundVelocity.x ** 2 + solution.reboundVelocity.y ** 2 +
+    solution.reboundVelocity.z ** 2) + 0.2 * base.radius ** 2 *
+    (solution.reboundSpin.x ** 2 + solution.reboundSpin.z ** 2)
+  assert.ok(energyAfter <= energyBefore + 1e-10)
+  const noSpin = solveBounce({ ...base, spin: [0, 0, 0], friction })
+  assert.notEqual(solution.reboundVelocity.x, noSpin.reboundVelocity.x)
+  const sticking = solveBounce({ ...base, friction: 100 })
+  assert.ok(Math.abs(sticking.reboundVelocity.x + base.radius * sticking.reboundSpin.z) < 1e-10)
+  assert.ok(Math.abs(sticking.reboundVelocity.z - base.radius * sticking.reboundSpin.x) < 1e-10)
+})
 
 test('places the upper juggler feet on the default avatar shoulders', () => {
   const base = createDefaultHumanoid()

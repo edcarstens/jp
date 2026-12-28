@@ -1,5 +1,8 @@
 import * as THREE from 'three'
 
+const PALM_THICKNESS = 0.055
+const warnedMissingFingers = new WeakSet()
+
 export const HUMANOID_BONE_NAMES = [
   'hips', 'spine', 'chest', 'neck', 'head',
   'leftUpperArm', 'leftLowerArm', 'leftHand',
@@ -26,14 +29,18 @@ function bone(name, position, parent = null) {
   return result
 }
 
-function segment(parent, name, length, width, material, position = new THREE.Vector3()) {
-  const joint = bone(name, position, parent)
+function addSegmentMesh(joint, length, width, material) {
   const mesh = new THREE.Mesh(
     new THREE.CapsuleGeometry(width, length, 6, 12),
     material,
   )
   mesh.position.y = -length * 0.5
   joint.add(mesh)
+}
+
+function segment(parent, name, length, width, material, position = new THREE.Vector3()) {
+  const joint = bone(name, position, parent)
+  addSegmentMesh(joint, length, width, material)
   return joint
 }
 
@@ -65,7 +72,7 @@ export function createDefaultHumanoid(shirtColor = 0x246775) {
     const hand = bone(`${side}Hand`, new THREE.Vector3(0, -0.38, 0), elbow)
     hand.rotation.x = Math.PI / 2
 
-    const palm = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.055, 0.2), skin)
+    const palm = new THREE.Mesh(new THREE.BoxGeometry(0.17, PALM_THICKNESS, 0.2), skin)
     palm.position.z = 0.08
     hand.add(palm)
 
@@ -74,6 +81,7 @@ export function createDefaultHumanoid(shirtColor = 0x246775) {
       const fingerX = finger === 'Thumb' ? sign * 0.1 : (fingerIndex - 1.5) * 0.045
       const proximal = bone(`${side}${finger}Proximal`, new THREE.Vector3(fingerX, 0, 0.16), hand)
       proximal.rotation.x = -Math.PI / 2
+      addSegmentMesh(proximal, 0.09, 0.025, skin)
       segment(proximal, `${side}${finger}Distal`, 0.09, 0.025, skin, new THREE.Vector3(0, -0.09, 0))
     }
   }
@@ -93,6 +101,50 @@ export function createDefaultHumanoid(shirtColor = 0x246775) {
     root,
     bones: Object.fromEntries(HUMANOID_BONE_NAMES.map(name => [name, root.getObjectByName(name)])),
   }
+}
+
+export function palmFrame(avatar, side) {
+  const hand = avatar.bones[`${side}Hand`]
+  if (!hand) throw new Error(`Avatar is missing its ${side} hand bone`)
+  hand.updateWorldMatrix(true, true)
+  const wrist = hand.getWorldPosition(new THREE.Vector3())
+  const fingers = ['Index', 'Middle', 'Ring', 'Little']
+    .map(name => avatar.bones[`${side}${name}Proximal`])
+    .filter(Boolean)
+    .map(bone => bone.getWorldPosition(new THREE.Vector3()))
+  let alongPalm
+  if (fingers.length) {
+    const knuckles = fingers.reduce((sum, point) => sum.add(point), new THREE.Vector3())
+      .multiplyScalar(1 / fingers.length)
+    alongPalm = knuckles.sub(wrist)
+  } else {
+    const elbow = avatar.bones[`${side}LowerArm`]
+    if (!elbow) throw new Error(`Avatar is missing its ${side} lower arm bone`)
+    if (!warnedMissingFingers.has(hand)) {
+      console.warn(`Avatar is missing ${side} finger bones; estimating the ball palm position from the forearm`)
+      warnedMissingFingers.add(hand)
+    }
+    alongPalm = wrist.clone().sub(elbow.getWorldPosition(new THREE.Vector3())).multiplyScalar(0.42)
+  }
+  const up = new THREE.Vector3(0, 1, 0).transformDirection(hand.matrixWorld)
+  const normal = fingers.length > 1
+    ? new THREE.Vector3().crossVectors(alongPalm, fingers[fingers.length - 1].clone().sub(fingers[0]))
+    : new THREE.Vector3()
+  if (normal.lengthSq() < 1e-12) normal.copy(up)
+  else {
+    normal.normalize()
+    if (normal.dot(up) < 0) normal.negate()
+  }
+  const middle = avatar.bones[`${side}MiddleProximal`]
+  const contact = middle
+    ? middle.getWorldPosition(new THREE.Vector3())
+    : wrist.add(alongPalm)
+  return { contact, normal }
+}
+
+export function ballPalmPosition(avatar, side, radius) {
+  const { contact, normal } = palmFrame(avatar, side)
+  return contact.addScaledVector(normal, radius + PALM_THICKNESS / 2)
 }
 
 export function setShoulderStandPose(avatar) {

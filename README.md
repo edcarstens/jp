@@ -94,10 +94,49 @@ A three-club cascade is:
 
 Open it with `?mhn=[[A,A3]]&prop=club`.
 
+## Ball bounces
+
+The optional **Bounce matrix** is JSON with one row per MHN row and one entry
+per beat. Use `0` for an ordinary throw or empty beat, and
+`{"bounces":1,"direction":"down","spin":[0,0,5]}` for one downward floor
+bounce. For a one-ball demonstration, set MHN to `[[A, A1]]`, set dwell before
+throw to `0`, and use:
+
+```json
+[[{"bounces":1,"direction":"down","spin":[0,0,5]}]]
+```
+
+Set `"direction":"up"` for a lift bounce: the ball initially travels upward,
+falls to the floor, then rebounds to the scheduled catch. For a one-ball lift
+demonstration, use MHN `[[A, A1]]`, 1.5 seconds per beat, throw dwell `0`, and:
+
+```json
+[[{"bounces":1,"direction":"up","spin":[0,0,5]}]]
+```
+
+`direction` may be omitted and defaults to `down`. When multiple lift paths
+reach the catch, the viewer chooses the one with the smallest upward launch
+velocity. `spin` may be omitted and
+defaults to zero; its three numbers are initial world-axis angular velocities
+in radians per second. A white marker shows when a ball is spinning. A bounce
+entry forces a throw even when that self-return would otherwise be held.
+Bounce entries on empty beats, clubs, and multiple bounces are
+not supported. An impossible trajectory is reported rather than approximated.
+When a ball is caught and immediately rethrown with zero dwell, bounce-related
+flights use the same hand position for the catch and release.
+
+The restitution control defaults to 1 and must be greater than 0 and at most
+1; friction defaults to 0.2 and must be non-negative. The impact uses a
+uniform solid sphere and a Coulomb-limited friction impulse that couples spin
+and horizontal velocity. The rebound is solved to reach the scheduled catch
+while rising or falling, with exactly one contact at the visible floor plane.
+These settings can also be supplied as URL-encoded `bounce_matrix`,
+`bounce_restitution`, and `bounce_friction` query parameters.
+
 The default camera frames the jugglers and throws with less foreground floor. For a single juggler, it is placed slightly above and to the left of the center-facing viewpoint. Add `view=overhead` to the URL for an aerial view of a formation, or `view=juggler` for a view from behind, above, and slightly to the right of the first juggler. The juggler view follows their position and facing and disables orbit controls.
 
 ## Scheduling model
 
-The viewer starts empty. The precalculation Web Worker creates balls on initial throws until the inferred ball count is reached, then recycles caught balls. Ball colors are distributed across the pattern's ball count, and each juggler has a distinct shirt color. Each juggler is rendered as a separate avatar. Every throw starts and lands at the sampled hand positions and follows a gravity-only ballistic trajectory. Ball sensor overlaps do not change trajectories; the first ball-ball overlap is reported as an error. All throw heights use the same release and catch poses; adjust forearm yaw to choose hand movement. The worker calculates launch velocities and prepares throw/catch events ahead of playback. It initially fills ten periods and continues as the viewer advances, never planning more than ten periods ahead. If the viewer reaches the precalculated time boundary, it pauses until the worker supplies more events.
+The viewer starts empty. The precalculation Web Worker creates balls on initial throws until the inferred ball count is reached, then recycles caught balls. Ball colors are distributed across the pattern's ball count, and each juggler has a distinct shirt color. Each juggler is rendered as a separate avatar. Balls are caught, held, and released at the palm near the middle-finger joint, with fingers closing around catches and opening after releases; clubs retain their wrist-based grips. Throws start and land at the sampled hand positions and follow gravity-only ballistic trajectories between any scheduled bounce and catch. Ball sensor overlaps do not change trajectories; the first ball-ball overlap is reported as an error. All throw heights use the same release and catch poses; adjust forearm yaw to choose hand movement. The worker calculates launch velocities and prepares throw, bounce, and catch events ahead of playback. It initially fills ten periods and continues as the viewer advances, never planning more than ten periods ahead. If the viewer reaches the precalculated time boundary, it pauses until the worker supplies more events.
 
-Only ordinary ballistic throws are supported; there are no bounce throws or multiplexes.
+Multiplexes are not supported.

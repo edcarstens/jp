@@ -1,10 +1,11 @@
 import * as THREE from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import './styles.css'
-import { createDefaultHumanoid, attachVrmToHumanoid, setShoulderStandPose } from './avatar/avatar-definition.js'
+import { createDefaultHumanoid, attachVrmToHumanoid, ballPalmPosition, setShoulderStandPose } from './avatar/avatar-definition.js'
 import { loadVrm } from './avatar/vrm-loader.js'
 import { AnimationEngine } from './animation/animation-engine.js'
 import { createPhysicsWorld } from './physics/rapier-world.js'
+import { parseBounceMatrix } from './notation/bounce.js'
 import {
   normalizePattern,
   parseHandSequence,
@@ -41,6 +42,9 @@ const propTypeInput = document.querySelector('#prop-type')
 const beatInput = document.querySelector('#beat-duration')
 const dwellCatchInput = document.querySelector('#dwell-catch')
 const dwellThrowInput = document.querySelector('#dwell-throw')
+const bounceMatrixInput = document.querySelector('#bounce-matrix')
+const bounceRestitutionInput = document.querySelector('#bounce-restitution')
+const bounceFrictionInput = document.querySelector('#bounce-friction')
 const status = document.querySelector('#status')
 const playButton = form.querySelector('button[type="submit"]')
 
@@ -70,6 +74,14 @@ scene.add(keyLight)
 const queryParams = new URLSearchParams(location.search)
 const mhnParam = queryParams.get('mhn')
 if (mhnParam !== null) patternInput.value = mhnParam
+for (const [name, input] of [
+  ['bounce_matrix', bounceMatrixInput],
+  ['bounce_restitution', bounceRestitutionInput],
+  ['bounce_friction', bounceFrictionInput],
+]) {
+  const value = queryParams.get(name)
+  if (value !== null) input.value = value
+}
 const vrmUrl = queryParams.get('vrm')
 const jugglerPositionsParam = queryParams.get('juggler_positions')
 const rolePermutationsParam = queryParams.get('role_permutations')
@@ -227,10 +239,15 @@ function getHandPosition(juggler, hand) {
 }
 
 function getPropHoldPosition(juggler, hand) {
+  if (propType !== 'club') return getBallPalmPosition(juggler, hand)
   const position = getHandPosition(juggler, hand)
-  return propType === 'club'
-    ? clubCenterAtHand(position, getClubHeldOrientation(juggler, hand, position))
-    : position
+  return clubCenterAtHand(position, getClubHeldOrientation(juggler, hand, position))
+}
+
+function getBallPalmPosition(juggler, hand) {
+  const context = avatarContexts.get(juggler)
+  if (!context) throw new Error(`No avatar is available for juggler ${juggler}`)
+  return ballPalmPosition(context.avatar, sideNames[hand], BALL_RADIUS)
 }
 
 function getClubHeldOrientation(juggler, hand, handPosition = getHandPosition(juggler, hand)) {
@@ -241,10 +258,9 @@ function getClubHeldOrientation(juggler, hand, handPosition = getHandPosition(ju
 }
 
 function getPropLaunchPosition(juggler, hand, isPass = false) {
+  if (propType !== 'club') return getBallPalmPosition(juggler, hand)
   const position = getHandPosition(juggler, hand)
-  return propType === 'club'
-    ? clubCenterAtHand(position, releaseClubOrientation(hand, avatarContexts.get(juggler).root.rotation.y, isPass))
-    : position
+  return clubCenterAtHand(position, releaseClubOrientation(hand, avatarContexts.get(juggler).root.rotation.y, isPass))
 }
 
 function sampleHandAnchors() {
@@ -260,7 +276,9 @@ function sampleHandAnchors() {
         const side = sideNames[hand]
         context.animation.setArmPose(side, outsideCatchPose(hand, yawIndex))
         context.root.updateMatrixWorld(true)
-        const catchPosition = getHandPosition(juggler, hand)
+        const catchPosition = propType === 'club'
+          ? getHandPosition(juggler, hand)
+          : getBallPalmPosition(juggler, hand)
         catchPositions[juggler][side][yawIndex] = catchPosition.toArray()
 
         context.animation.setArmPose(side, insideLowPose(hand, yawIndex))
@@ -480,6 +498,7 @@ const balls = new Map()
 const ballIdsByColliderHandle = new Map()
 const heldByHand = new Map()
 const clubCatchMotions = new Map()
+const bounceFlights = new Map()
 let collisionError
 let worker
 let settings
@@ -491,6 +510,7 @@ let lastAdvanceSentAt = 0
 let playStatus = ''
 const fixedTimestep = 1 / 60
 const clubCatchDuration = 0.25
+const fingerMotionDuration = 0.12
 
 function handKey(juggler, hand) {
   return `${juggler}:${hand}`
@@ -508,6 +528,7 @@ function clearPlayback() {
   ballIdsByColliderHandle.clear()
   heldByHand.clear()
   clubCatchMotions.clear()
+  bounceFlights.clear()
   events = []
   generatedThrough = 0
   simulationTime = 0
@@ -515,7 +536,10 @@ function clearPlayback() {
   collisionError = undefined
   playStatus = ''
   for (const context of avatarContexts.values()) {
-    for (const hand of ['R', 'L']) context.armMotions[hand] = []
+    for (const hand of ['R', 'L']) {
+      context.armMotions[hand] = []
+      context.animation.resetFingerGrip(sideNames[hand])
+    }
   }
 }
 
@@ -550,6 +574,21 @@ async function startPattern(event) {
     propType = propTypeInput.value
     if (propType !== 'ball' && propType !== 'club') {
       throw new Error('Juggling object must be ball or club')
+    }
+    const bounceMatrix = parseBounceMatrix(bounceMatrixInput.value, pattern.rows, pattern.period)
+    const hasBounce = bounceMatrix?.some(row => row.some(Boolean))
+    if (hasBounce && propType !== 'ball') {
+      throw new Error('Bounce throws are supported only for balls')
+    }
+    const bounceRestitution = Number(bounceRestitutionInput.value)
+    const bounceFriction = Number(bounceFrictionInput.value)
+    if (hasBounce && (!bounceRestitutionInput.value.trim() || !Number.isFinite(bounceRestitution) ||
+        bounceRestitution <= 0 || bounceRestitution > 1)) {
+      throw new Error('Bounce restitution must be greater than 0 and at most 1')
+    }
+    if (hasBounce && (!bounceFrictionInput.value.trim() || !Number.isFinite(bounceFriction) ||
+        bounceFriction < 0)) {
+      throw new Error('Bounce friction must be a non-negative number')
     }
     const beatDuration = Number(beatInput.value)
     const dwellCatch = Number(dwellCatchInput.value)
@@ -632,6 +671,9 @@ async function startPattern(event) {
       dwellCatch,
       dwellThrow,
       propType,
+      bounceMatrix,
+      bounceRestitution,
+      bounceFriction,
       jugglerPositions,
       ...anchors,
       gravity,
@@ -653,12 +695,21 @@ function applyEvent(event) {
 
   if (event.type === 'prepareCatch') {
     scheduleCatchPreparation(event, settings.beatDuration)
+    if (propType === 'ball') {
+      const duration = event.duration ?? settings.beatDuration * preparationFraction
+      const catchTime = event.time + duration
+      const start = Math.max(event.time, catchTime - fingerMotionDuration)
+      avatarContexts.get(event.juggler).animation.scheduleFingerGrip(
+        sideNames[event.hand], 1, start, catchTime - start,
+      )
+    }
     return
   }
 
   if (event.type === 'catch') {
     const ball = balls.get(event.ballId)
     if (!ball) throw new Error(`Catch event refers to unknown ball ${event.ballId}`)
+    bounceFlights.delete(event.ballId)
     ball.body.setTranslation({ x: event.position[0], y: event.position[1], z: event.position[2] }, true)
     ball.body.setGravityScale(0, true)
     ball.body.setLinvel({ x: 0, y: 0, z: 0 }, true)
@@ -673,6 +724,24 @@ function applyEvent(event) {
     const held = heldByHand.get(key) || new Set()
     held.add(event.ballId)
     heldByHand.set(key, held)
+    if (propType === 'ball') {
+      avatarContexts.get(event.juggler).animation.scheduleFingerGrip(
+        sideNames[event.hand], 1, event.time, fingerMotionDuration,
+      )
+    }
+    return
+  }
+
+  if (event.type === 'bounce') {
+    const ball = balls.get(event.ballId)
+    if (!ball || !bounceFlights.has(event.ballId)) {
+      throw new Error(`Bounce event refers to a ball not in a bounce flight: ${event.ballId}`)
+    }
+    ball.body.setTranslation({ x: event.position[0], y: event.position[1], z: event.position[2] }, true)
+    ball.body.setLinvel(event.velocity, true)
+    ball.body.setAngvel(event.spin, true)
+    ball.marker.visible = Math.hypot(event.spin.x, event.spin.y, event.spin.z) > 1e-9
+    bounceFlights.set(event.ballId, { time: event.time, position: event.position, velocity: event.velocity })
     return
   }
 
@@ -683,7 +752,7 @@ function applyEvent(event) {
       if (!color) throw new Error(`No color is available for ball ${event.ballId}`)
       ball = propType === 'club'
         ? physics.createClub(getPropHoldPosition(event.juggler, event.hand), color)
-        : physics.createBall(getHandPosition(event.juggler, event.hand), BALL_RADIUS, color)
+        : physics.createBall(getBallPalmPosition(event.juggler, event.hand), BALL_RADIUS, color)
       balls.set(event.ballId, ball)
       ballIdsByColliderHandle.set(ball.colliderHandle, event.ballId)
     }
@@ -692,6 +761,11 @@ function applyEvent(event) {
     const held = heldByHand.get(key) || new Set()
     held.add(event.ballId)
     heldByHand.set(key, held)
+    if (propType === 'ball' && event.spawn) {
+      avatarContexts.get(event.juggler).animation.scheduleFingerGrip(
+        sideNames[event.hand], 1, event.time, fingerMotionDuration,
+      )
+    }
     if (propType !== 'club' || !clubCatchMotions.has(event.ballId)) {
       ball.body.setTranslation(getPropHoldPosition(event.juggler, event.hand), true)
     }
@@ -720,6 +794,11 @@ function applyEvent(event) {
     const held = heldByHand.get(key)
     held?.delete(event.ballId)
     if (held?.size === 0) heldByHand.delete(key)
+    if (propType === 'ball' && (!held || held.size === 0)) {
+      avatarContexts.get(event.juggler).animation.scheduleFingerGrip(
+        sideNames[event.hand], 0, event.time, fingerMotionDuration,
+      )
+    }
     clubCatchMotions.delete(event.ballId)
 
     ball.body.setTranslation({ x: event.from[0], y: event.from[1], z: event.from[2] }, true)
@@ -732,7 +811,16 @@ function applyEvent(event) {
       ball.body.setRotation(releaseClubOrientation(event.hand, yaw, event.isPass), true)
       ball.body.setAngvel(clubAngularVelocity(event.hand, rotations, flightTime, yaw, event.isPass), true)
     } else {
-      ball.body.setAngvel({ x: 0, y: 0, z: 0 }, true)
+      const spin = event.bounceSpin ?? [0, 0, 0]
+      ball.body.setLinearDamping(event.bounceSpin ? 0 : 0.02)
+      ball.body.setAngularDamping(event.bounceSpin ? 0 : 0.02)
+      ball.body.setAngvel({ x: spin[0], y: spin[1], z: spin[2] }, true)
+      ball.marker.visible = Math.hypot(...spin) > 1e-9
+      if (event.bounceSpin) {
+        bounceFlights.set(event.ballId, { time: event.time, position: event.from, velocity: event.velocity })
+      } else {
+        bounceFlights.delete(event.ballId)
+      }
     }
     scheduleThrowMotion(event, settings.beatDuration)
   }
@@ -741,7 +829,9 @@ function applyEvent(event) {
 function updateHeldBalls() {
   for (const [key, ballIds] of heldByHand) {
     const [juggler, hand] = key.split(':')
-    const handPosition = getHandPosition(juggler, hand)
+    const handPosition = propType === 'club'
+      ? getHandPosition(juggler, hand)
+      : getBallPalmPosition(juggler, hand)
     for (const ballId of ballIds) {
       const ball = balls.get(ballId)
       if (!ball) continue
@@ -769,7 +859,10 @@ function advanceSimulation(targetTime) {
       applyEvent(events.shift())
     }
     for (const juggler of avatarContexts.keys()) {
-      for (const hand of ['R', 'L']) updateArmMotion(juggler, hand, simulationTime)
+      for (const hand of ['R', 'L']) {
+        updateArmMotion(juggler, hand, simulationTime)
+        if (propType === 'ball') avatarContexts.get(juggler).animation.updateFingerGrip(sideNames[hand], simulationTime)
+      }
     }
     updateHeldBalls()
 
@@ -781,6 +874,18 @@ function advanceSimulation(targetTime) {
     )
     if (step <= 1e-9) continue
     const collisionEvents = physics.update(step)
+    // Keep scheduled bounce flights on their continuous ballistic segments despite variable physics steps.
+    for (const [ballId, flight] of bounceFlights) {
+      const elapsed = simulationTime + step - flight.time
+      const { position, velocity } = flight
+      const body = balls.get(ballId).body
+      body.setTranslation({
+        x: position[0] + velocity.x * elapsed,
+        y: position[1] + velocity.y * elapsed - 0.5 * gravity * elapsed ** 2,
+        z: position[2] + velocity.z * elapsed,
+      }, true)
+      body.setLinvel({ x: velocity.x, y: velocity.y - gravity * elapsed, z: velocity.z }, true)
+    }
     if (!collisionError) {
       for (const collision of collisionEvents) {
         if (!collision.started) continue
@@ -803,7 +908,10 @@ function advanceSimulation(targetTime) {
     applyEvent(events.shift())
   }
   for (const juggler of avatarContexts.keys()) {
-    for (const hand of ['R', 'L']) updateArmMotion(juggler, hand, simulationTime)
+    for (const hand of ['R', 'L']) {
+      updateArmMotion(juggler, hand, simulationTime)
+      if (propType === 'ball') avatarContexts.get(juggler).animation.updateFingerGrip(sideNames[hand], simulationTime)
+    }
   }
   updateHeldBalls()
 }

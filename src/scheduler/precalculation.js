@@ -1,6 +1,8 @@
 import { jugglerPoseAtBeat } from '../scene/juggler-layout.js'
 import { remapJuggler } from '../notation/mhn.js'
 import { Vector3 } from 'three'
+import { BALL_RADIUS } from '../constants.js'
+import { solveBounce } from '../physics/bounce.js'
 import {
   CLUB_PASS_PREPARATION_FRACTION,
   clubCenterAtHand,
@@ -110,6 +112,9 @@ export function createEventGenerator({
   preparationFraction = 0.35,
   dwellCatch = 0,
   dwellThrow = 0,
+  bounceMatrix = null,
+  bounceRestitution = 1,
+  bounceFriction = 0.2,
 }) {
   const groups = [...new Set(rows.map(row => row.juggler))]
   const handCount = handSequence.type === 'rows'
@@ -129,9 +134,10 @@ export function createEventGenerator({
   const dwellByHeight = new Map()
   const dwellAdjustments = []
   let minimumThrowDwell = dwellThrow
-  for (const row of rows) {
+  for (const [rowIndex, row] of rows.entries()) {
     for (const [index, entry] of row.throws.entries()) {
       const hasThrownPhase = entry && (
+        bounceMatrix?.[rowIndex]?.[index] ||
         !entry.holdPhases?.length ||
         entry.holdPhases.some((isHold, beat) => beat % period === index && !isHold)
       )
@@ -175,6 +181,34 @@ export function createEventGenerator({
     return heldBalls
   }
 
+  function sourceForBeat(row, beat) {
+    const sourceSequenceRow = handSequenceForRow(handSequence, row)
+    const sequenceSource = handSequenceEntry(sourceSequenceRow, beat)
+    const repetition = Math.floor(beat / period)
+    return {
+      juggler: remapJuggler(
+        sequenceSource.juggler ?? row.juggler,
+        rolePermutation,
+        groups,
+        repetition,
+      ),
+      hand: sequenceSource.juggler ? sequenceSource.hand : row.hand ?? sequenceSource.hand,
+    }
+  }
+
+  function hasImmediateBounceRelatedThrow(destination, beat, incomingBounce) {
+    return rows.some((row, rowIndex) => {
+      const entry = row.throws[beat % period]
+      if (!entry || entry.height === 0) return false
+      const outgoingBounce = bounceMatrix?.[rowIndex]?.[beat % period]
+      if (!incomingBounce && !outgoingBounce) return false
+      if (!outgoingBounce && (entry.holdPhases?.[beat % entry.holdPhases.length] ?? false)) return false
+      if (dwellByHeight.get(entry.height)?.dwellThrow !== 0) return false
+      const source = sourceForBeat(row, beat)
+      return source.juggler === destination.juggler && source.hand === destination.hand
+    })
+  }
+
   function generateNextBeat() {
     const beat = nextBeat++
     const patternTime = beat * beatDuration
@@ -208,32 +242,13 @@ export function createEventGenerator({
       })
     }
 
-    for (const row of rows) {
+    for (const [rowIndex, row] of rows.entries()) {
       const entry = row.throws[beat % period]
       if (!entry) continue
+      const bounce = bounceMatrix?.[rowIndex]?.[beat % period]
 
-      const sourceSequenceRow = handSequenceForRow(handSequence, row)
-      const sequenceSource = handSequenceEntry(sourceSequenceRow, beat)
       const repetition = Math.floor(beat / period)
-      const source = sequenceSource.juggler
-        ? {
-            juggler: remapJuggler(
-              sequenceSource.juggler,
-              rolePermutation,
-              groups,
-              repetition,
-            ),
-            hand: sequenceSource.hand,
-          }
-        : {
-            juggler: remapJuggler(
-              row.juggler,
-              rolePermutation,
-              groups,
-              repetition,
-            ),
-            hand: row.hand ?? sequenceSource.hand,
-          }
+      const source = sourceForBeat(row, beat)
       const sourceHand = source.hand
       const landingBeat = beat + entry.height
       let destination
@@ -273,7 +288,7 @@ export function createEventGenerator({
         }
       }
       const landingHand = destination.hand
-      const isHold = entry.holdPhases?.[beat % entry.holdPhases.length] ?? false
+      const isHold = !bounce && (entry.holdPhases?.[beat % entry.holdPhases.length] ?? false)
 
       if (isHold) {
         const heldBalls = heldBallsFor(source.juggler, sourceHand)
@@ -353,8 +368,10 @@ export function createEventGenerator({
         movement,
         beat + throwDwell,
       )
+      const immediateRethrow = propType === 'ball' && catchDwell === 0 &&
+        hasImmediateBounceRelatedThrow(destination, landingBeat, bounce)
       const catchPosition = positionForBeat(
-        catchPositions,
+        immediateRethrow ? launchPositions : catchPositions,
         destination.juggler,
         landingHand,
         landingBeat,
@@ -377,10 +394,24 @@ export function createEventGenerator({
       }
       const flightTime = (entry.height - catchDwell - throwDwell) * beatDuration
       const catchTime = (landingBeat - catchDwell) * beatDuration
-      const velocity = {
+      let velocity = {
         x: (to[0] - from[0]) / flightTime,
         y: (to[1] - from[1] + 0.5 * gravity * flightTime ** 2) / flightTime,
         z: (to[2] - from[2]) / flightTime,
+      }
+
+      let bounceSolution
+      if (bounce) {
+        try {
+          bounceSolution = solveBounce({
+            from, to, duration: flightTime, radius: BALL_RADIUS, gravity,
+            restitution: bounceRestitution, friction: bounceFriction,
+            spin: bounce.spin, direction: bounce.direction,
+          })
+        } catch (error) {
+          throw new Error(`Bounce for ${row.label}, beat ${beat + 1}: ${error.message}`)
+        }
+        velocity = bounceSolution.velocity
       }
 
       events.push({
@@ -402,7 +433,19 @@ export function createEventGenerator({
         velocity,
         flightTime,
         spinRotations,
+        bounceSpin: bounce?.spin,
       })
+
+      if (bounceSolution) {
+        events.push({
+          type: 'bounce',
+          time: throwTime + bounceSolution.time,
+          ballId,
+          position: bounceSolution.position,
+          velocity: bounceSolution.reboundVelocity,
+          spin: bounceSolution.reboundSpin,
+        })
+      }
 
       const arrivalsAtLanding = catchesByBeat.get(landingBeat) || []
       arrivalsAtLanding.push({
@@ -416,7 +459,7 @@ export function createEventGenerator({
       catchesByBeat.set(landingBeat, arrivalsAtLanding)
     }
 
-    const priority = { catch: 0, hold: 1, prepare: 2, prepareCatch: 2, throw: 3 }
+    const priority = { catch: 0, hold: 1, prepare: 2, prepareCatch: 2, bounce: 2, throw: 3 }
     return events.sort((a, b) => a.time - b.time || priority[a.type] - priority[b.type])
   }
 

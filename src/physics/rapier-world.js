@@ -38,8 +38,15 @@ export async function createPhysicsWorld(scene) {
         new THREE.SphereGeometry(radius, 24, 16),
         new THREE.MeshStandardMaterial({ color, roughness: 0.3 }),
       )
+      const marker = new THREE.Mesh(
+        new THREE.SphereGeometry(radius * 0.18, 12, 8),
+        new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.4 }),
+      )
+      marker.position.set(0, 0, radius * 0.96)
+      marker.visible = false
+      mesh.add(marker)
       scene.add(mesh)
-      return { body, colliderHandle: collider.handle, mesh, radius }
+      return { body, colliderHandle: collider.handle, mesh, marker, radius }
     },
     createClub(position, color = 0xe7bd75) {
       const body = world.createRigidBody(

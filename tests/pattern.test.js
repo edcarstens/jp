@@ -17,6 +17,7 @@ import {
 } from '../src/scene/juggler-layout.js'
 import { CLUB_GRIP_OFFSET } from '../src/constants.js'
 import { clubAngularVelocity, clubOrientationAtCatch } from '../src/props/club.js'
+import { parseBounceMatrix } from '../src/notation/bounce.js'
 
 const singleJuggler = normalizePattern('[[A, A3]]')
 
@@ -50,6 +51,105 @@ function createGenerator(pattern, options = {}) {
     ...options,
   })
 }
+
+test('validates bounce matrix entries against the MHN rows and beats', () => {
+  const pattern = normalizePattern('[[A, 0, A3], [B, B3, 0]]')
+  const parse = text => parseBounceMatrix(text, pattern.rows, pattern.period)
+  assert.equal(parse(''), null)
+  assert.deepEqual(parse('[[0,{"bounces":1,"spin":[0,0,5]}],[0,0]]'), [
+    [null, { bounces: 1, direction: 'down', spin: [0, 0, 5] }],
+    [null, null],
+  ])
+  assert.throws(() => parse('bad'), /JSON/)
+  assert.throws(() => parse('[[0,0]]'), /one row/)
+  assert.throws(() => parse('[[0],[0,0]]'), /2 entries/)
+  assert.throws(() => parse('[[{"bounces":1},0],[0,0]]'), /empty beat/)
+  assert.throws(() => parse('[[0,{"bounces":2}],[0,0]]'), /one bounce/)
+  assert.throws(() => parse('[[0,{"bounces":1,"direction":"sideways"}],[0,0]]'), /direction/)
+  assert.throws(() => parse('[[0,{"bounces":1,"spin":[0,0]}],[0,0]]'), /three finite/)
+  assert.throws(() => parse('[[0,{"bounces":1,"spn":[0,0,5]}],[0,0]]'), /bounce object/)
+})
+
+test('schedules lift bounces with an upward launch', () => {
+  const pattern = normalizePattern('[[A, A4]]')
+  const bounceMatrix = parseBounceMatrix('[[{"bounces":1,"direction":"up","spin":[0,0,5]}]]', pattern.rows, pattern.period)
+  const generator = createGenerator(pattern, { bounceMatrix, dwellThrow: 1 })
+  const events = generator.generateNextBeat()
+  const launch = events.find(event => event.type === 'throw')
+  const bounce = events.find(event => event.type === 'bounce')
+  assert.ok(launch.velocity.y > 0)
+  assert.ok(bounce.time > launch.time && bounce.time < launch.time + launch.flightTime)
+  assert.deepEqual(launch.bounceSpin, [0, 0, 5])
+  assert.ok(bounce.velocity.y > 0)
+})
+
+test('joins simultaneous catches and throws involving bounce flights', () => {
+  const pattern = normalizePattern('[[A, A1, A1]]')
+  const bounceMatrix = parseBounceMatrix(
+    '[[{"bounces":1,"direction":"up","spin":[0,0,5]},0]]',
+    pattern.rows,
+    pattern.period,
+  )
+  const generator = createGenerator(pattern, { bounceMatrix, beatDuration: 1.5, dwellThrow: 0 })
+  const events = Array.from({ length: 5 }, () => generator.generateNextBeat()).flat()
+  for (let beat = 0; beat < 4; beat++) {
+    const release = events.find(event => event.type === 'throw' && event.beat === beat)
+    const caught = events.find(event => event.type === 'catch' && event.beat === beat + 1)
+    const next = events.find(event => event.type === 'throw' && event.beat === beat + 1)
+    assert.equal(caught.ballId, release.ballId)
+    assert.equal(caught.time, next.time)
+    assert.deepEqual(release.to, caught.position)
+    assert.deepEqual(caught.position, next.from)
+  }
+})
+
+test('keeps the normal catch position when bounce throws have positive dwell', () => {
+  const pattern = normalizePattern('[[A, A1]]')
+  const bounceMatrix = parseBounceMatrix('[[{"bounces":1,"direction":"up"}]]', pattern.rows, pattern.period)
+  const positions = createPositions()
+  const generator = createGenerator(pattern, { ...positions, bounceMatrix, beatDuration: 2, dwellThrow: 0.2 })
+  const release = generator.generateNextBeat().find(event => event.type === 'throw')
+  assert.deepEqual(release.to, positions.catchPositions.A.left[0])
+})
+
+test('keeps the catch position when an incoming bounce is held rather than rethrown', () => {
+  const pattern = normalizePattern('[[AR, AR1, AR1]]')
+  const bounceMatrix = parseBounceMatrix('[[{"bounces":1,"direction":"up"},0]]', pattern.rows, pattern.period)
+  const positions = createPositions()
+  const generator = createGenerator(pattern, { ...positions, bounceMatrix, beatDuration: 1.5, dwellThrow: 0 })
+  const first = generator.generateNextBeat()
+  const second = generator.generateNextBeat()
+  assert.deepEqual(first.find(event => event.type === 'throw').to, positions.catchPositions.A.right[0])
+  assert.ok(second.some(event => event.type === 'hold'))
+})
+
+test('bounce throws override automatic holds and recycle the same balls', () => {
+  const pattern = normalizePattern('[[A, A2]]')
+  const bounceMatrix = parseBounceMatrix('[[{"bounces":1,"spin":[0,0,5]}]]', pattern.rows, pattern.period)
+  const generator = createGenerator(pattern, { bounceMatrix, dwellThrow: 1 })
+  const events = []
+  for (let beat = 0; beat < 20; beat++) events.push(...generator.generateNextBeat())
+  const throws = events.filter(event => event.type === 'throw')
+  const bounces = events.filter(event => event.type === 'bounce')
+  assert.equal(throws.length, 20)
+  assert.equal(bounces.length, 20)
+  assert.equal(events.some(event => event.type === 'hold'), false)
+  assert.equal(generator.allocatedBalls, pattern.ballCount)
+  for (const event of throws) {
+    const bounce = bounces.find(candidate =>
+      candidate.ballId === event.ballId &&
+      candidate.time > event.time && candidate.time < event.time + event.flightTime)
+    assert.ok(bounce)
+    assert.deepEqual(event.bounceSpin, [0, 0, 5])
+  }
+  const one = normalizePattern('[[A, A1]]', parseHandSequence('[[A, R]]'))
+  const forcedHold = createGenerator(one, {
+    bounceMatrix: parseBounceMatrix('[[{"bounces":1}]]', one.rows, one.period),
+    dwellThrow: 1,
+  })
+  assert.equal(forcedHold.dwellAdjustments[0].dwellThrow, 0.7)
+  assert.ok(forcedHold.generateNextBeat().some(event => event.type === 'bounce'))
+})
 
 test('schedules height-dependent club rotations and catches', () => {
   const selfRotations = [0, 1, 1, 2, 3, 4, 5]
