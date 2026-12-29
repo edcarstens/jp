@@ -90,7 +90,9 @@ export function getPrecalculatedThrough(
   )
 }
 
-export function throwSpinRotations(sourceJuggler, destinationJuggler, height) {
+export function throwSpinRotations(sourceJuggler, destinationJuggler, height, overrides = null) {
+  const override = overrides?.[height]
+  if (override !== undefined) return override + (sourceJuggler !== destinationJuggler ? 0.25 : 0)
   if (sourceJuggler !== destinationJuggler) return Math.max(0, height - 2) + 0.25
   return height === 1 ? 0 : Math.max(1, height - 2)
 }
@@ -103,6 +105,7 @@ export function createEventGenerator({
   rolePermutation = null,
   movement = null,
   propType = 'ball',
+  clubRotations = null,
   jugglerPositions,
   beatDuration,
   launchPositions,
@@ -378,7 +381,9 @@ export function createEventGenerator({
         movement,
         landingBeat - catchDwell,
       )
-      const spinRotations = throwSpinRotations(source.juggler, destination.juggler, entry.height)
+      const spinRotations = throwSpinRotations(
+        source.juggler, destination.juggler, entry.height, propType === 'club' ? clubRotations : null,
+      )
       let to = catchPosition
       if (propType === 'club') {
         const yaw = movement

@@ -33,6 +33,9 @@ export function clubAngularVelocity(hand, rotations, flightTime, yaw = 0, isPass
 
   const axis = clubSpinAxis(hand, CLUB_SPIN_ANGLE_DEGREES, yaw, isPass)
   const angularSpeed = (!isPass && hand === 'L' ? -1 : 1) * rotations * 2 * Math.PI / flightTime
+  if (!Number.isFinite(angularSpeed)) {
+    throw new Error('Club angular velocity must be finite')
+  }
   return {
     x: axis.x * angularSpeed,
     y: axis.y * angularSpeed,
@@ -74,10 +77,14 @@ export function releaseClubOrientation(hand, yaw, isPass = false) {
 
 export function clubOrientationAtCatch(hand, yaw, rotations, isPass = false) {
   const angularVelocity = new Vector3().copy(clubAngularVelocity(hand, rotations, 1, yaw, isPass))
-  const angle = angularVelocity.length()
+  const angle = Math.hypot(angularVelocity.x, angularVelocity.y, angularVelocity.z)
+  if (!Number.isFinite(angle)) {
+    throw new Error('Club rotation angle must be finite')
+  }
   const orientation = releaseClubOrientation(hand, yaw, isPass)
   if (angle === 0) return orientation
-  const spin = new Quaternion().setFromAxisAngle(angularVelocity.normalize(), angle)
+  const axis = angularVelocity.set(angularVelocity.x / angle, angularVelocity.y / angle, angularVelocity.z / angle)
+  const spin = new Quaternion().setFromAxisAngle(axis, angle)
   return orientation.premultiply(spin)
 }
 

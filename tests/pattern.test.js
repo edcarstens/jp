@@ -18,6 +18,7 @@ import {
 import { CLUB_GRIP_OFFSET } from '../src/constants.js'
 import { clubAngularVelocity, clubOrientationAtCatch } from '../src/props/club.js'
 import { parseBounceMatrix } from '../src/notation/bounce.js'
+import { parseClubRotations } from '../src/notation/club-rotations.js'
 
 const singleJuggler = normalizePattern('[[A, A3]]')
 
@@ -185,6 +186,65 @@ test('schedules height-dependent club rotations and catches', () => {
   }
   const heldTwo = createGenerator(normalizePattern('[[A, A2]]'))
   assert.equal(heldTwo.generateNextBeat().some(event => event.type === 'hold'), true)
+})
+
+test('parses and validates club rotation overrides', () => {
+  assert.equal(parseClubRotations('  '), null)
+  assert.deepEqual(parseClubRotations('{}'), {})
+  assert.deepEqual(parseClubRotations('{"1":0,"3":1.5}'), { 1: 0, 3: 1.5 })
+  for (const invalid of [
+    '{', 'null', '[]', '1', '{"0":1}', '{"01":1}', '{"3.5":1}',
+    '{"9007199254740992":1}', '{"3":-1}', '{"3":"1"}', '{"3":1e309}',
+  ]) {
+    assert.throws(() => parseClubRotations(invalid), /club rotation/i, invalid)
+  }
+})
+
+test('club rotation overrides affect self throws, passes, and catch positions', () => {
+  const overrides = parseClubRotations('{"1":0,"2":0,"3":1.5,"5":2}')
+  for (const height of [1, 2, 3, 4, 5]) {
+    for (const isPass of [false, true]) {
+      const notation = isPass
+        ? `[[A, B${height}], [B, A${height}]]`
+        : `[[A, A${height}]]`
+      const pattern = normalizePattern(notation, undefined, { throwHolds: true })
+      const positions = createPositions(pattern.jugglers)
+      const jugglerPositions = Object.fromEntries(pattern.jugglers.map(juggler => [juggler, { yaw: 0 }]))
+      const generator = createGenerator(pattern, {
+        propType: 'club', clubRotations: overrides, dwellThrow: 1, jugglerPositions,
+        ...positions, passLaunchPositions: positions.launchPositions,
+      })
+      const expected = height === 4 ? (isPass ? 2.25 : 2) : overrides[height] + (isPass ? 0.25 : 0)
+      const throws = generator.generateNextBeat().filter(event => event.type === 'throw')
+      assert.equal(throws.length, isPass ? 2 : 1)
+      for (const event of throws) {
+        assert.equal(event.spinRotations, expected)
+        const orientation = clubOrientationAtCatch(event.hand, 0, expected, isPass)
+        const grip = new THREE.Vector3(...event.to).addScaledVector(
+          new THREE.Vector3(0, 1, 0).applyQuaternion(orientation), -CLUB_GRIP_OFFSET,
+        )
+        const side = event.landingHand === 'R' ? 'right' : 'left'
+        assert.ok(grip.distanceTo(new THREE.Vector3(...positions.catchPositions[event.landingJuggler][side][0])) < 1e-12)
+      }
+    }
+  }
+  const passTwo = normalizePattern('[[A, B2], [B, A2]]')
+  const positions = createPositions(passTwo.jugglers)
+  const passGenerator = createGenerator(passTwo, {
+    propType: 'club', clubRotations: { 3: 2 },
+    jugglerPositions: { A: { yaw: 0 }, B: { yaw: 0 } },
+    ...positions, passLaunchPositions: positions.launchPositions,
+  })
+  assert.equal(passGenerator.generateNextBeat().find(event => event.type === 'throw').spinRotations, 0.25)
+  const holdGenerator = createGenerator(normalizePattern('[[A, A2]]'), {
+    propType: 'club', clubRotations: overrides,
+  })
+  assert.equal(holdGenerator.generateNextBeat().some(event => event.type === 'hold'), true)
+  const ballGenerator = createGenerator(normalizePattern('[[A, A3]]'), { clubRotations: overrides })
+  assert.equal(ballGenerator.generateNextBeat().find(event => event.type === 'throw').spinRotations, 1)
+  assert.throws(() => clubAngularVelocity('R', Number.MAX_VALUE, 0.1), /finite/)
+  const extremeOrientation = clubOrientationAtCatch('R', 0, 1e200)
+  assert.ok(extremeOrientation.toArray().every(Number.isFinite))
 })
 
 test('parses bare-label multi-row MHN and infers its ball count', () => {

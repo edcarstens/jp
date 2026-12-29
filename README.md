@@ -39,11 +39,16 @@ The pattern can also be supplied in the URL with the `mhn` query parameter.
 The viewer rejects multiplexing, rows with different periods, source-hand conflicts, colliding landing slots, and patterns whose average throw height is not a whole number. The ball count is the sum of throw heights divided by the number of beats.
 
 Enable **catch sound** in the pattern settings for a short drum-like sound at
-each catch. It can be toggled during playback and is off by default. Add
+each catch. The tone shortens for faster beats. It can be toggled during playback
+and is off by default. Add
 `sound=1` to the URL to enable it initially; browsers require a click or key
 press on the page before sound can start. If sound arrives after the visible
 catch, increase **Sound lead** to compensate for playback delay, including
 Bluetooth latency. The setting is in seconds and can be adjusted during playback.
+Optionally enable **background noise** to play soft white noise continuously;
+adjust its volume in the settings. This may help Bluetooth speakers that cut off
+isolated catch sounds. Background noise is off by default and can be toggled
+independently of catch sounds.
 
 ## Juggler positions
 
@@ -92,6 +97,14 @@ Self-returns are automatically held when that hand has no intervening throw or c
 For a ballistic throw in beat `i` with height `h`, its scheduled launch is `(i + dwell_throw) * beatDuration`; its catch is `(i + h - dwell_catch) * beatDuration`. Its flight lasts `(h - dwell_catch - dwell_throw) * beatDuration`. Dwell values must be non-negative. If the configured dwell values leave no flight time for a throw, the viewer reduces the larger dwell for that throw to 70% of the time remaining after the smaller dwell. For example, height 1 with `[dwell_catch, dwell_throw] = [0, 1]` uses `[0, 0.7]`. Other throws keep their configured values, and the pattern status reports any adjustment. If even the smaller dwell is at least the throw height, the viewer reports an error instead. Holds do not launch or schedule a catch.
 
 The viewer can render balls or clubs. Select **Club** in the pattern settings or add `&prop=club` to the URL. Clubs have a body made of two mirrored tapered halves, a handle, and a knob. A held club follows the forearm and points forward when the arm is at rest. After a catch, its orientation eases toward the forearm over 0.25 seconds while the handle remains at the hand. Before a pass, the forearm and club dip 45 degrees downward and return to the release pose; the windup takes up to 0.8 beats at the default throw dwell, scales with longer dwell, and is limited by when the club becomes available. This is an animation, with the flight still scheduled ballistically. Self throws rotate in angled vertical planes: height 1 has zero rotations, height 3 has one, and each higher height adds one. Height-2 selves are often holds; if thrown, they rotate once. Passes spin in a vertical plane straight ahead of the thrower: heights 1 and 2 use 0.25 rotations, height 3 uses 1.25, and each higher height adds one. Club throws use the same MHN height and dwell scheduling as balls. At release, the club and forearm align with the spin plane.
+
+Use **Club rotations by height** to override rotation counts with a JSON object,
+for example `{"3": 2, "5": 3}`. Keys are positive integer throw heights and
+values are non-negative finite rotation counts for self throws. A pass at an
+overridden height uses that count plus 0.25 rotations. Heights not listed retain
+their existing self and pass defaults; holds remain holds. Counts whose computed
+angular velocity overflows are rejected. This setting can also be supplied as
+URL-encoded JSON in the `club_rotations` query parameter.
 
 A three-club cascade is:
 

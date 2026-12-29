@@ -26,6 +26,15 @@
           <input id="catch-sound" type="checkbox" />
           Enable catch sound
         </label>
+        <label class="checkbox-label">
+          <input id="background-noise" type="checkbox" />
+          Enable background noise
+        </label>
+        <label class="wide-label" for="noise-volume">
+          Background noise volume (%)
+          <input id="noise-volume" type="range" min="0" max="10" step="0.5" value="2" />
+          <span id="noise-volume-value">2</span>
+        </label>
         <label class="wide-label" for="sound-lead">
           Sound lead (seconds)
           <input id="sound-lead" type="range" min="0" max="0.5" step="0.01" value="0" />
@@ -41,6 +50,10 @@
             <option value="ball">Ball</option>
             <option value="club">Club</option>
           </select>
+        </label>
+        <label class="wide-label">
+          Club rotations by height (optional JSON)
+          <input id="club-rotations" placeholder='{"3":1,"5":2}' spellcheck="false" />
         </label>
         <label>
           Seconds per beat

@@ -6,6 +6,7 @@ import { loadVrm } from './avatar/vrm-loader.js'
 import { AnimationEngine } from './animation/animation-engine.js'
 import { createPhysicsWorld } from './physics/rapier-world.js'
 import { parseBounceMatrix } from './notation/bounce.js'
+import { parseClubRotations } from './notation/club-rotations.js'
 import {
   normalizePattern,
   parseHandSequence,
@@ -39,10 +40,14 @@ const patternInput = document.querySelector('#pattern')
 const handsInput = document.querySelector('#hands')
 const throwHoldsInput = document.querySelector('#throw-holds')
 const catchSoundInput = document.querySelector('#catch-sound')
+const backgroundNoiseInput = document.querySelector('#background-noise')
+const noiseVolumeInput = document.querySelector('#noise-volume')
+const noiseVolumeValue = document.querySelector('#noise-volume-value')
 const soundLeadInput = document.querySelector('#sound-lead')
 const soundLeadValue = document.querySelector('#sound-lead-value')
 const forearmYawInput = document.querySelector('#forearm-yaw')
 const propTypeInput = document.querySelector('#prop-type')
+const clubRotationsInput = document.querySelector('#club-rotations')
 const beatInput = document.querySelector('#beat-duration')
 const dwellCatchInput = document.querySelector('#dwell-catch')
 const dwellThrowInput = document.querySelector('#dwell-throw')
@@ -78,12 +83,14 @@ scene.add(keyLight)
 const queryParams = new URLSearchParams(location.search)
 catchSoundInput.checked = queryParams.get('sound') === '1'
 const catchSound = createCatchSound()
+catchSound.setNoiseVolume(Number(noiseVolumeInput.value) / 100)
 const mhnParam = queryParams.get('mhn')
 if (mhnParam !== null) patternInput.value = mhnParam
 for (const [name, input] of [
   ['bounce_matrix', bounceMatrixInput],
   ['bounce_restitution', bounceRestitutionInput],
   ['bounce_friction', bounceFrictionInput],
+  ['club_rotations', clubRotationsInput],
 ]) {
   const value = queryParams.get(name)
   if (value !== null) input.value = value
@@ -584,6 +591,7 @@ async function startPattern(event) {
     if (propType !== 'ball' && propType !== 'club') {
       throw new Error('Juggling object must be ball or club')
     }
+    const clubRotations = parseClubRotations(clubRotationsInput.value)
     const bounceMatrix = parseBounceMatrix(bounceMatrixInput.value, pattern.rows, pattern.period)
     const hasBounce = bounceMatrix?.some(row => row.some(Boolean))
     if (hasBounce && propType !== 'ball') {
@@ -682,6 +690,7 @@ async function startPattern(event) {
       dwellCatch,
       dwellThrow,
       propType,
+      clubRotations,
       bounceMatrix,
       bounceRestitution,
       bounceFriction,
@@ -938,6 +947,15 @@ function enableCatchSound() {
   })
 }
 
+function enableBackgroundNoise() {
+  catchSound.setNoiseEnabled(true).catch(error => {
+    backgroundNoiseInput.checked = false
+    catchSound.setNoiseEnabled(false)
+    console.error('Could not enable background noise', error)
+    status.textContent = `Could not enable background noise: ${error.message}`
+  })
+}
+
 catchSoundInput.addEventListener('change', () => {
   if (catchSoundInput.checked) enableCatchSound()
   else {
@@ -945,12 +963,22 @@ catchSoundInput.addEventListener('change', () => {
     scheduledCatchSounds.clear()
   }
 })
+backgroundNoiseInput.addEventListener('change', () => {
+  if (backgroundNoiseInput.checked) enableBackgroundNoise()
+  else catchSound.setNoiseEnabled(false)
+})
+noiseVolumeInput.addEventListener('input', () => {
+  const volume = Number(noiseVolumeInput.value)
+  noiseVolumeValue.textContent = String(volume)
+  catchSound.setNoiseVolume(volume / 100)
+})
 soundLeadInput.addEventListener('input', () => {
   soundLeadValue.textContent = Number(soundLeadInput.value).toFixed(2)
 })
 for (const type of ['pointerdown', 'keydown']) {
   document.addEventListener(type, () => {
     if (catchSoundInput.checked) enableCatchSound()
+    if (backgroundNoiseInput.checked) enableBackgroundNoise()
   })
 }
 
@@ -973,7 +1001,7 @@ function animate() {
           targetTime,
           generatedThrough,
           lead: Number(soundLeadInput.value),
-          play: catchSound.play,
+          play: () => catchSound.play(settings.beatDuration),
         })
         advanceSimulation(targetTime)
       } catch (error) {
