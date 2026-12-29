@@ -371,6 +371,24 @@ test('points each release across the juggler and aligns the forearm with the clu
   }
 })
 
+test('releases same-hand clubs slightly outward while preserving spin-plane alignment', () => {
+  for (const [hand, expectedYaw] of [['R', -Math.PI / 12], ['L', Math.PI / 12]]) {
+    const pose = clubThrowPose(hand, false, true)
+    const direction = new THREE.Vector3(0, 1, 0).applyQuaternion(
+      releaseClubOrientation(hand, 0, false, true),
+    )
+    const velocity = new THREE.Vector3().copy(
+      clubAngularVelocity(hand, 1, 1, 0, false, true),
+    )
+    assert.ok(Math.abs(pose.yaw - expectedYaw) < 1e-12)
+    assert.ok(velocity.x < 0)
+    assert.ok(hand === 'R' ? velocity.z < 0 : velocity.z > 0)
+    assert.ok(Math.abs(direction.dot(velocity)) < 1e-12)
+  }
+  assert.ok(clubThrowPose('R').yaw > 0)
+  assert.ok(clubThrowPose('L').yaw < 0)
+})
+
 test('aligns a held club with the moving forearm', () => {
   const forearm = new THREE.Vector3(-0.3, -0.5, 0.8).normalize()
   const club = new THREE.Vector3(0, 1, 0).applyQuaternion(clubOrientationAlong(forearm))

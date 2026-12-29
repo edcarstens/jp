@@ -24,10 +24,15 @@ const singleJuggler = normalizePattern('[[A, A3]]')
 
 function createPositions(jugglers = ['A']) {
   const launchPositions = {}
+  const sameHandLaunchPositions = {}
   const catchPositions = {}
   for (const [index, juggler] of jugglers.entries()) {
     const offset = index * 2
     launchPositions[juggler] = {
+      right: [[offset - 0.5, 1.5, 0.3]],
+      left: [[offset + 0.5, 1.5, 0.3]],
+    }
+    sameHandLaunchPositions[juggler] = {
       right: [[offset - 0.5, 1.5, 0.3]],
       left: [[offset + 0.5, 1.5, 0.3]],
     }
@@ -36,7 +41,7 @@ function createPositions(jugglers = ['A']) {
       left: [[offset + 0.7, 1.8, 0.5]],
     }
   }
-  return { launchPositions, catchPositions }
+  return { launchPositions, sameHandLaunchPositions, catchPositions }
 }
 
 function createGenerator(pattern, options = {}) {
@@ -175,7 +180,7 @@ test('schedules height-dependent club rotations and catches', () => {
         const angularVelocity = clubAngularVelocity(event.hand, event.spinRotations, event.flightTime, 0, isPass)
         assert.ok(Math.abs(Math.hypot(angularVelocity.x, angularVelocity.y, angularVelocity.z) *
           event.flightTime / (2 * Math.PI) - expected) < 1e-12)
-        const orientation = clubOrientationAtCatch(event.hand, 0, expected, isPass)
+        const orientation = clubOrientationAtCatch(event.hand, 0, expected, isPass, event.sameHand)
         const grip = new THREE.Vector3(...event.to).addScaledVector(
           new THREE.Vector3(0, 1, 0).applyQuaternion(orientation), -CLUB_GRIP_OFFSET,
         )
@@ -219,7 +224,7 @@ test('club rotation overrides affect self throws, passes, and catch positions', 
       assert.equal(throws.length, isPass ? 2 : 1)
       for (const event of throws) {
         assert.equal(event.spinRotations, expected)
-        const orientation = clubOrientationAtCatch(event.hand, 0, expected, isPass)
+        const orientation = clubOrientationAtCatch(event.hand, 0, expected, isPass, event.sameHand)
         const grip = new THREE.Vector3(...event.to).addScaledVector(
           new THREE.Vector3(0, 1, 0).applyQuaternion(orientation), -CLUB_GRIP_OFFSET,
         )
@@ -245,6 +250,28 @@ test('club rotation overrides affect self throws, passes, and catch positions', 
   assert.throws(() => clubAngularVelocity('R', Number.MAX_VALUE, 0.1), /finite/)
   const extremeOrientation = clubOrientationAtCatch('R', 0, 1e200)
   assert.ok(extremeOrientation.toArray().every(Number.isFinite))
+})
+
+test('aims same-hand club throws outward for the 3,4,2 pattern', () => {
+  const pattern = normalizePattern('[[A, 3, 4, 2]]', undefined, { throwHolds: true })
+  const positions = createPositions(pattern.jugglers)
+  positions.sameHandLaunchPositions.A = {
+    right: [[-0.8, 1.5, 0.3]],
+    left: [[0.8, 1.5, 0.3]],
+  }
+  const generator = createGenerator(pattern, {
+    propType: 'club',
+    jugglerPositions: { A: { yaw: 0 } },
+    ...positions,
+  })
+  const throws = Array.from({ length: 3 }, () => generator.generateNextBeat())
+    .flat()
+    .filter(event => event.type === 'throw')
+
+  assert.deepEqual(throws.map(event => event.sameHand), [false, true, true])
+  assert.equal(throws[0].from[0], -0.5)
+  assert.equal(throws[1].from[0], 0.8)
+  assert.equal(throws[2].from[0], -0.8)
 })
 
 test('parses bare-label multi-row MHN and infers its ball count', () => {

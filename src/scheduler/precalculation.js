@@ -109,6 +109,7 @@ export function createEventGenerator({
   jugglerPositions,
   beatDuration,
   launchPositions,
+  sameHandLaunchPositions,
   passLaunchPositions,
   catchPositions,
   gravity = 9.81,
@@ -342,6 +343,7 @@ export function createEventGenerator({
       }
 
       const isPass = source.juggler !== destination.juggler
+      const sameHand = !isPass && sourceHand === destination.hand
       let preparationStart = throwTime - throwPreparationDuration
       let preparationLength = throwPreparationDuration
       if (propType === 'club' && isPass) {
@@ -359,12 +361,17 @@ export function createEventGenerator({
           hand: sourceHand,
           height: entry.height,
           isPass,
+          sameHand,
         })
       }
       availableAt.delete(ballId)
 
       const from = positionForBeat(
-        propType === 'club' && isPass ? passLaunchPositions : launchPositions,
+        propType === 'club' && isPass
+          ? passLaunchPositions
+          : propType === 'club' && sameHand
+            ? sameHandLaunchPositions ?? launchPositions
+            : launchPositions,
         source.juggler,
         sourceHand,
         beat,
@@ -394,7 +401,7 @@ export function createEventGenerator({
         }
         to = clubCenterAtHand(
           new Vector3(...catchPosition),
-          clubOrientationAtCatch(sourceHand, yaw, spinRotations, isPass),
+          clubOrientationAtCatch(sourceHand, yaw, spinRotations, isPass, sameHand),
         ).toArray()
       }
       const flightTime = (entry.height - catchDwell - throwDwell) * beatDuration
@@ -427,6 +434,7 @@ export function createEventGenerator({
         hand: sourceHand,
         landingJuggler: destination.juggler,
         landingHand,
+        sameHand,
         landingBeat,
         height: entry.height,
         isPass,

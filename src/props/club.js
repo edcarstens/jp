@@ -3,6 +3,11 @@ import { CLUB_GRIP_OFFSET } from '../constants.js'
 
 export const CLUB_SPIN_ANGLE_DEGREES = 45
 export const CLUB_PASS_PREPARATION_FRACTION = 0.8
+const CLUB_SAME_HAND_SPIN_ANGLE_DEGREES = -75
+
+function spinAngle(isPass, sameHand) {
+  return sameHand && !isPass ? CLUB_SAME_HAND_SPIN_ANGLE_DEGREES : CLUB_SPIN_ANGLE_DEGREES
+}
 
 export function clubSpinAxis(hand, angleDegrees = CLUB_SPIN_ANGLE_DEGREES, yaw = 0, isPass = false) {
   if (hand !== 'R' && hand !== 'L') {
@@ -23,7 +28,7 @@ export function clubSpinAxis(hand, angleDegrees = CLUB_SPIN_ANGLE_DEGREES, yaw =
   }
 }
 
-export function clubAngularVelocity(hand, rotations, flightTime, yaw = 0, isPass = false) {
+export function clubAngularVelocity(hand, rotations, flightTime, yaw = 0, isPass = false, sameHand = false) {
   if (!Number.isFinite(rotations) || rotations < 0) {
     throw new Error('Club rotations must be non-negative')
   }
@@ -31,8 +36,10 @@ export function clubAngularVelocity(hand, rotations, flightTime, yaw = 0, isPass
     throw new Error('Club flight time must be positive')
   }
 
-  const axis = clubSpinAxis(hand, CLUB_SPIN_ANGLE_DEGREES, yaw, isPass)
-  const angularSpeed = (!isPass && hand === 'L' ? -1 : 1) * rotations * 2 * Math.PI / flightTime
+  const axis = clubSpinAxis(hand, spinAngle(isPass, sameHand), yaw, isPass)
+  const handDirection = !isPass && hand === 'L' ? -1 : 1
+  const sameHandDirection = sameHand && !isPass ? -1 : 1
+  const angularSpeed = handDirection * sameHandDirection * rotations * 2 * Math.PI / flightTime
   if (!Number.isFinite(angularSpeed)) {
     throw new Error('Club angular velocity must be finite')
   }
@@ -43,8 +50,8 @@ export function clubAngularVelocity(hand, rotations, flightTime, yaw = 0, isPass
   }
 }
 
-export function alignClubToSpinPlane(rotation, hand, yaw = 0) {
-  const axis = new Vector3().copy(clubSpinAxis(hand, CLUB_SPIN_ANGLE_DEGREES, yaw))
+export function alignClubToSpinPlane(rotation, hand, yaw = 0, angleDegrees = CLUB_SPIN_ANGLE_DEGREES) {
+  const axis = new Vector3().copy(clubSpinAxis(hand, angleDegrees, yaw))
   const orientation = new Quaternion().copy(rotation).normalize()
   const direction = new Vector3(0, 1, 0).applyQuaternion(orientation)
   const projected = direction.clone().addScaledVector(axis, -direction.dot(axis))
@@ -66,22 +73,25 @@ export function clubOrientationAlong(direction) {
   return new Quaternion().setFromUnitVectors(new Vector3(0, 1, 0), unitDirection.normalize())
 }
 
-export function releaseClubOrientation(hand, yaw, isPass = false) {
+export function releaseClubOrientation(hand, yaw, isPass = false, sameHand = false) {
   if (isPass) {
     clubSpinAxis(hand, CLUB_SPIN_ANGLE_DEGREES, yaw, true)
     return heldClubOrientation(yaw)
   }
-  const held = heldClubOrientation(yaw)
-  return alignClubToSpinPlane(held, hand, yaw)
+  return alignClubToSpinPlane(
+    heldClubOrientation(yaw), hand, yaw, spinAngle(isPass, sameHand),
+  )
 }
 
-export function clubOrientationAtCatch(hand, yaw, rotations, isPass = false) {
-  const angularVelocity = new Vector3().copy(clubAngularVelocity(hand, rotations, 1, yaw, isPass))
+export function clubOrientationAtCatch(hand, yaw, rotations, isPass = false, sameHand = false) {
+  const angularVelocity = new Vector3().copy(
+    clubAngularVelocity(hand, rotations, 1, yaw, isPass, sameHand),
+  )
   const angle = Math.hypot(angularVelocity.x, angularVelocity.y, angularVelocity.z)
   if (!Number.isFinite(angle)) {
     throw new Error('Club rotation angle must be finite')
   }
-  const orientation = releaseClubOrientation(hand, yaw, isPass)
+  const orientation = releaseClubOrientation(hand, yaw, isPass, sameHand)
   if (angle === 0) return orientation
   const axis = angularVelocity.set(angularVelocity.x / angle, angularVelocity.y / angle, angularVelocity.z / angle)
   const spin = new Quaternion().setFromAxisAngle(axis, angle)
@@ -94,8 +104,10 @@ export function interpolateClubCatchOrientation(caught, target, amount) {
   return new Quaternion().slerpQuaternions(caught, target, eased)
 }
 
-export function clubThrowPose(hand, isPass = false) {
-  const direction = new Vector3(0, 1, 0).applyQuaternion(releaseClubOrientation(hand, 0, isPass))
+export function clubThrowPose(hand, isPass = false, sameHand = false) {
+  const direction = new Vector3(0, 1, 0).applyQuaternion(
+    releaseClubOrientation(hand, 0, isPass, sameHand),
+  )
   return { flex: -Math.PI / 2, yaw: Math.atan2(direction.x, direction.z) }
 }
 

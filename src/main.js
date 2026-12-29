@@ -130,8 +130,8 @@ let ballColors = []
 let propType = 'ball'
 let cameraJuggler = null
 
-function insideLowPose(hand, beat = 0, isPass = false) {
-  if (propType === 'club') return clubThrowPose(hand, isPass)
+function insideLowPose(hand, beat = 0, isPass = false, sameHand = false) {
+  if (propType === 'club') return clubThrowPose(hand, isPass, sameHand)
   return { flex: -0.68, yaw: forearmYaw[beat % forearmYaw.length] }
 }
 
@@ -156,16 +156,16 @@ function parseForearmYaw(value) {
 }
 
 
-function throwPose(hand, beat, isPass = false) {
-  return insideLowPose(hand, beat, isPass)
+function throwPose(hand, beat, isPass = false, sameHand = false) {
+  return insideLowPose(hand, beat, isPass, sameHand)
 }
 
 function catchPose(hand, beat) {
   return outsideCatchPose(hand, beat)
 }
 
-function throwFinishPose(hand, beat, isPass = false) {
-  return { flex: -2.35, yaw: throwPose(hand, beat, isPass).yaw }
+function throwFinishPose(hand, beat, isPass = false, sameHand = false) {
+  return { flex: -2.35, yaw: throwPose(hand, beat, isPass, sameHand).yaw }
 }
 
 function copyPose(pose) {
@@ -270,18 +270,23 @@ function getClubHeldOrientation(juggler, hand, handPosition = getHandPosition(ju
   return clubOrientationAlong(handPosition.clone().sub(elbow.getWorldPosition(new THREE.Vector3())))
 }
 
-function getPropLaunchPosition(juggler, hand, isPass = false) {
+function getPropLaunchPosition(juggler, hand, isPass = false, sameHand = false) {
   if (propType !== 'club') return getBallPalmPosition(juggler, hand)
   const position = getHandPosition(juggler, hand)
-  return clubCenterAtHand(position, releaseClubOrientation(hand, avatarContexts.get(juggler).root.rotation.y, isPass))
+  return clubCenterAtHand(
+    position,
+    releaseClubOrientation(hand, avatarContexts.get(juggler).root.rotation.y, isPass, sameHand),
+  )
 }
 
 function sampleHandAnchors() {
   const launchPositions = {}
+  const sameHandLaunchPositions = {}
   const passLaunchPositions = {}
   const catchPositions = {}
   for (const [juggler, context] of avatarContexts) {
     launchPositions[juggler] = { right: [], left: [] }
+    sameHandLaunchPositions[juggler] = { right: [], left: [] }
     passLaunchPositions[juggler] = { right: [], left: [] }
     catchPositions[juggler] = { right: [], left: [] }
     for (let yawIndex = 0; yawIndex < forearmYaw.length; yawIndex++) {
@@ -299,6 +304,12 @@ function sampleHandAnchors() {
         launchPositions[juggler][side][yawIndex] = getPropLaunchPosition(juggler, hand).toArray()
 
         if (propType === 'club') {
+          context.animation.setArmPose(side, insideLowPose(hand, yawIndex, false, true))
+          context.root.updateMatrixWorld(true)
+          sameHandLaunchPositions[juggler][side][yawIndex] = getPropLaunchPosition(
+            juggler, hand, false, true,
+          ).toArray()
+
           context.animation.setArmPose(side, insideLowPose(hand, yawIndex, true))
           context.root.updateMatrixWorld(true)
           passLaunchPositions[juggler][side][yawIndex] = getPropLaunchPosition(juggler, hand, true).toArray()
@@ -311,7 +322,7 @@ function sampleHandAnchors() {
     }
     context.root.updateMatrixWorld(true)
   }
-  return { launchPositions, passLaunchPositions, catchPositions }
+  return { launchPositions, sameHandLaunchPositions, passLaunchPositions, catchPositions }
 }
 
 function fitCamera(jugglerPositions, movement) {
@@ -468,7 +479,7 @@ function schedulePreparation(event, beatDuration) {
   }
   context.armMotions[hand] = [{
     from: copyPose(context.currentPoses[hand]),
-    to: throwPose(hand, event.beat),
+    to: throwPose(hand, event.beat, event.isPass, event.sameHand),
     start: event.time,
     duration,
   }]
@@ -490,7 +501,7 @@ function scheduleThrowMotion(event, beatDuration) {
   const { juggler, hand } = event
   const context = avatarContexts.get(juggler)
   updateArmMotion(juggler, hand, event.time)
-  const high = throwFinishPose(hand, event.beat, event.isPass)
+  const high = throwFinishPose(hand, event.beat, event.isPass, event.sameHand)
   context.armMotions[hand] = [
     {
       from: copyPose(context.currentPoses[hand]),
@@ -829,8 +840,13 @@ function applyEvent(event) {
       const rotations = event.spinRotations
       const flightTime = event.flightTime ?? 1
       const yaw = avatarContexts.get(event.juggler).root.rotation.y
-      ball.body.setRotation(releaseClubOrientation(event.hand, yaw, event.isPass), true)
-      ball.body.setAngvel(clubAngularVelocity(event.hand, rotations, flightTime, yaw, event.isPass), true)
+      ball.body.setRotation(
+        releaseClubOrientation(event.hand, yaw, event.isPass, event.sameHand), true,
+      )
+      ball.body.setAngvel(
+        clubAngularVelocity(event.hand, rotations, flightTime, yaw, event.isPass, event.sameHand),
+        true,
+      )
     } else {
       const spin = event.bounceSpin ?? [0, 0, 0]
       ball.body.setLinearDamping(event.bounceSpin ? 0 : 0.02)
