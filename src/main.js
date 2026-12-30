@@ -87,6 +87,7 @@ catchSound.setNoiseVolume(Number(noiseVolumeInput.value) / 100)
 const mhnParam = queryParams.get('mhn')
 if (mhnParam !== null) patternInput.value = mhnParam
 for (const [name, input] of [
+  ['hands', handsInput],
   ['bounce_matrix', bounceMatrixInput],
   ['bounce_restitution', bounceRestitutionInput],
   ['bounce_friction', bounceFrictionInput],
