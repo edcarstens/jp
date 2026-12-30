@@ -418,7 +418,8 @@ export function createEventGenerator({
           bounceSolution = solveBounce({
             from, to, duration: flightTime, radius: BALL_RADIUS, gravity,
             restitution: bounceRestitution, friction: bounceFriction,
-            spin: bounce.spin, direction: bounce.direction,
+            spin: bounce.spin, direction: bounce.direction, catchDirection: bounce.catchDirection,
+            bounces: bounce.bounces,
           })
         } catch (error) {
           throw new Error(`Bounce for ${row.label}, beat ${beat + 1}: ${error.message}`)
@@ -450,14 +451,16 @@ export function createEventGenerator({
       })
 
       if (bounceSolution) {
-        events.push({
-          type: 'bounce',
-          time: throwTime + bounceSolution.time,
-          ballId,
-          position: bounceSolution.position,
-          velocity: bounceSolution.reboundVelocity,
-          spin: bounceSolution.reboundSpin,
-        })
+        for (const impact of bounceSolution.impacts ?? [bounceSolution]) {
+          events.push({
+            type: 'bounce',
+            time: throwTime + impact.time,
+            ballId,
+            position: impact.position,
+            velocity: impact.reboundVelocity,
+            spin: impact.reboundSpin,
+          })
+        }
       }
 
       const arrivalsAtLanding = catchesByBeat.get(landingBeat) || []

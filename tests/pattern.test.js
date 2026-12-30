@@ -66,12 +66,17 @@ test('validates bounce matrix entries against the MHN rows and beats', () => {
     [null, { bounces: 1, direction: 'down', spin: [0, 0, 5] }],
     [null, null],
   ])
+  assert.deepEqual(parse('[[0,{"bounces":1,"direction":"up","catchDirection":"down"}],[0,0]]')[0][1],
+    { bounces: 1, direction: 'up', catchDirection: 'down', spin: [0, 0, 0] })
   assert.throws(() => parse('bad'), /JSON/)
   assert.throws(() => parse('[[0,0]]'), /one row/)
   assert.throws(() => parse('[[0],[0,0]]'), /2 entries/)
   assert.throws(() => parse('[[{"bounces":1},0],[0,0]]'), /empty beat/)
-  assert.throws(() => parse('[[0,{"bounces":2}],[0,0]]'), /one bounce/)
+  assert.equal(parse('[[0,{"bounces":2}],[0,0]]')[0][1].bounces, 2)
+  assert.throws(() => parse('[[0,{"bounces":3}],[0,0]]'), /one or two bounces/)
   assert.throws(() => parse('[[0,{"bounces":1,"direction":"sideways"}],[0,0]]'), /direction/)
+  assert.throws(() => parse('[[0,{"bounces":1,"catchDirection":"sideways"}],[0,0]]'), /catchDirection/)
+  assert.throws(() => parse('[[0,{"bounces":1,"catchDirection":null}],[0,0]]'), /catchDirection/)
   assert.throws(() => parse('[[0,{"bounces":1,"spin":[0,0]}],[0,0]]'), /three finite/)
   assert.throws(() => parse('[[0,{"bounces":1,"spn":[0,0,5]}],[0,0]]'), /bounce object/)
 })
@@ -87,6 +92,26 @@ test('schedules lift bounces with an upward launch', () => {
   assert.ok(bounce.time > launch.time && bounce.time < launch.time + launch.flightTime)
   assert.deepEqual(launch.bounceSpin, [0, 0, 5])
   assert.ok(bounce.velocity.y > 0)
+})
+
+test('passes the requested catch direction from the bounce matrix to scheduled events', () => {
+  const pattern = normalizePattern('[[A, A1]]')
+  const results = ['down', 'up'].map(catchDirection => {
+    const bounceMatrix = parseBounceMatrix(
+      JSON.stringify([[{ bounces: 1, direction: 'up', catchDirection }]]),
+      pattern.rows,
+      pattern.period,
+    )
+    const generator = createGenerator(pattern, { bounceMatrix, beatDuration: 1.6, dwellCatch: 0.1 })
+    const events = generator.generateNextBeat()
+    const launch = events.find(event => event.type === 'throw')
+    const bounce = events.find(event => event.type === 'bounce')
+    const catchVelocity = bounce.velocity.y - 9.81 * (launch.time + launch.flightTime - bounce.time)
+    assert.ok(launch.velocity.y > 0)
+    assert.equal(catchVelocity > 0, catchDirection === 'up')
+    return bounce.time
+  })
+  assert.notEqual(results[0], results[1])
 })
 
 test('joins simultaneous catches and throws involving bounce flights', () => {
@@ -155,6 +180,29 @@ test('bounce throws override automatic holds and recycle the same balls', () => 
   })
   assert.equal(forcedHold.dwellAdjustments[0].dwellThrow, 0.7)
   assert.ok(forcedHold.generateNextBeat().some(event => event.type === 'bounce'))
+})
+
+test('schedules two impacts per throw in a five-ball force-bounce pattern', () => {
+  const pattern = normalizePattern('[[A, A5]]')
+  const bounceMatrix = parseBounceMatrix(
+    '[[{"bounces":2,"direction":"down","catchDirection":"up","spin":[1,0,5]}]]',
+    pattern.rows, pattern.period,
+  )
+  const generator = createGenerator(pattern, { bounceMatrix, dwellThrow: 1 })
+  const events = Array.from({ length: 20 }, () => generator.generateNextBeat()).flat()
+  const throws = events.filter(event => event.type === 'throw')
+  const impacts = events.filter(event => event.type === 'bounce')
+  assert.equal(generator.allocatedBalls, 5)
+  assert.equal(throws.length, 20)
+  assert.equal(impacts.length, 40)
+  for (const launch of throws) {
+    const bounces = impacts.filter(event => event.ballId === launch.ballId &&
+      event.time > launch.time && event.time < launch.time + launch.flightTime)
+    assert.equal(bounces.length, 2)
+    assert.ok(bounces[0].time < bounces[1].time)
+    assert.ok(launch.velocity.y < 0)
+    assert.ok(bounces[1].velocity.y - 9.81 * (launch.time + launch.flightTime - bounces[1].time) > 0)
+  }
 })
 
 test('schedules height-dependent club rotations and catches', () => {

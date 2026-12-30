@@ -131,6 +131,17 @@ throw to `0`, and use:
 [[{"bounces":1,"direction":"down","spin":[0,0,5]}]]
 ```
 
+Use `"bounces":2` for two floor contacts. For a five-ball force-bounce
+example, use MHN `[[A, A5]]`, 0.5 seconds per beat, throw dwell `1`, and:
+
+```json
+[[{"bounces":2,"direction":"down","catchDirection":"up"}]]
+```
+
+Each entry applies on its corresponding beat, so this one-beat matrix makes
+every throw a double bounce. Both impacts use the configured restitution and
+friction. Two-bounce paths need enough time for both floor contacts.
+
 Set `"direction":"up"` for a lift bounce: the ball initially travels upward,
 falls to the floor, then rebounds to the scheduled catch. For a one-ball lift
 demonstration, use MHN `[[A, A1]]`, 1.5 seconds per beat, throw dwell `0`, and:
@@ -139,14 +150,26 @@ demonstration, use MHN `[[A, A1]]`, 1.5 seconds per beat, throw dwell `0`, and:
 [[{"bounces":1,"direction":"up","spin":[0,0,5]}]]
 ```
 
-`direction` may be omitted and defaults to `down`. When multiple lift paths
-reach the catch, the viewer chooses the one with the smallest upward launch
-velocity. `spin` may be omitted and
+`direction` may be omitted and defaults to `down`. Optionally set
+`"catchDirection":"up"` or `"catchDirection":"down"` in each bounce entry to
+choose whether the ball is rising or falling at the catch:
+
+```json
+[[{"bounces":1,"direction":"up","catchDirection":"down","spin":[0,0,5]}]]
+```
+
+The same launch point, catch point, and flight time can admit lift paths with
+either catch direction. If the requested direction has no solution, the viewer
+reports an error. A catch at the top of the rebound, with zero vertical
+velocity, satisfies either choice. If `catchDirection` is omitted, the previous
+automatic selection is preserved: when multiple lift paths reach the catch,
+the viewer chooses the one with the smallest upward launch velocity.
+`spin` may be omitted and
 defaults to zero; its three numbers are initial world-axis angular velocities
 in radians per second. A white marker shows when a ball is spinning. A bounce
 entry forces a throw even when that self-return would otherwise be held.
-Bounce entries on empty beats, clubs, and multiple bounces are
-not supported. An impossible trajectory is reported rather than approximated.
+Bounce entries on empty beats, clubs, and more than two bounces are not
+supported. An impossible trajectory is reported rather than approximated.
 When a ball is caught and immediately rethrown with zero dwell, bounce-related
 flights use the same hand position for the catch and release.
 
@@ -154,7 +177,8 @@ The restitution control defaults to 1 and must be greater than 0 and at most
 1; friction defaults to 0.2 and must be non-negative. The impact uses a
 uniform solid sphere and a Coulomb-limited friction impulse that couples spin
 and horizontal velocity. The rebound is solved to reach the scheduled catch
-while rising or falling, with exactly one contact at the visible floor plane.
+while rising or falling, with exactly the requested number of contacts at the
+visible floor plane.
 These settings can also be supplied as URL-encoded `bounce_matrix`,
 `bounce_restitution`, and `bounce_friction` query parameters.
 

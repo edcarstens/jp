@@ -165,6 +165,11 @@ test('solves rising and falling single bounces with the requested endpoint', () 
     }
     const catchVelocity = solution.reboundVelocity.y - base.gravity * remaining
     assert.equal(catchVelocity > 0, duration === 0.7)
+    const catchDirection = duration === 0.7 ? 'up' : 'down'
+    assert.equal(solveBounce({ ...base, duration, catchDirection }).time, solution.time)
+    assert.throws(() => solveBounce({
+      ...base, duration, catchDirection: catchDirection === 'up' ? 'down' : 'up',
+    }), /catch moving/)
   }
   assert.throws(() => solveBounce({ ...base, to: [1, 0.1, 0], duration: 0.7 }), /No downward/)
   assert.throws(() => solveBounce({ ...base, duration: 1, restitution: 0 }), /restitution/)
@@ -188,6 +193,8 @@ test('solves lift bounces that reach the catch while rising or falling', () => {
     assert.ok(Math.abs(solution.position[2] + solution.reboundVelocity.z * remaining - base.to[2]) < 1e-9)
     assert.ok(Math.abs(base.radius + solution.reboundVelocity.y * remaining -
       0.5 * base.gravity * remaining ** 2 - base.to[1]) < 1e-9)
+    assert.ok(Math.abs(solution.position[0] + solution.reboundVelocity.x * remaining - base.to[0]) < 1e-9)
+    assert.ok(Math.abs(solution.position[2] + solution.reboundVelocity.z * remaining - base.to[2]) < 1e-9)
     assert.equal(solution.reboundVelocity.y - base.gravity * remaining > 0, duration === 1.4)
   }
   assert.throws(() => solveBounce({ ...base, duration: 0.5 }), /No upward/)
@@ -196,6 +203,117 @@ test('solves lift bounces that reach the catch while rising or falling', () => {
   const withSpin = solveBounce({ ...base, duration: 1.5 })
   const withoutSpin = solveBounce({ ...base, duration: 1.5, spin: [0, 0, 0] })
   assert.notEqual(withSpin.reboundVelocity.x, withoutSpin.reboundVelocity.x)
+})
+
+test('selects the requested catch direction among lift paths with the same flight time', () => {
+  const base = {
+    from: [0, 1.5, 0], to: [1, 1.8, -0.5], duration: 1.45, radius: 0.09, gravity: 9.81,
+    restitution: 1, friction: 0.2, spin: [1, 0, 5], direction: 'up',
+  }
+  const down = solveBounce({ ...base, catchDirection: 'down' })
+  const up = solveBounce({ ...base, catchDirection: 'up' })
+  for (const [solution, sign] of [[down, -1], [up, 1]]) {
+    const remaining = base.duration - solution.time
+    const catchVelocity = solution.reboundVelocity.y - base.gravity * remaining
+    assert.ok(solution.velocity.y > 0)
+    assert.ok(sign * catchVelocity > 0)
+    assert.ok(Math.abs(base.radius + solution.reboundVelocity.y * remaining -
+      0.5 * base.gravity * remaining ** 2 - base.to[1]) < 1e-9)
+  }
+  assert.ok(down.time < up.time)
+  assert.equal(solveBounce(base).time, down.time)
+  assert.throws(() => solveBounce({ ...base, duration: 1.4, catchDirection: 'down' }), /catch moving down/)
+  assert.throws(() => solveBounce({ ...base, catchDirection: 'sideways' }), /catchDirection/)
+})
+
+test('accepts a catch at the apex for either requested direction', () => {
+  const base = {
+    from: [0, 1.5, 0], to: [0, 1.8, 0], radius: 0.09, gravity: 9.81,
+    restitution: 1, friction: 0, spin: [0, 0, 0], direction: 'up',
+  }
+  const impactSpeed = Math.sqrt(2 * base.gravity * (base.to[1] - base.radius))
+  const launchSpeed = Math.sqrt(impactSpeed ** 2 - 2 * base.gravity * (base.from[1] - base.radius))
+  const duration = (launchSpeed + 2 * impactSpeed) / base.gravity
+  for (const catchDirection of ['up', 'down']) {
+    const solution = solveBounce({ ...base, duration, catchDirection })
+    const catchVelocity = solution.reboundVelocity.y - base.gravity * (duration - solution.time)
+    assert.ok(Math.abs(catchVelocity) < 1e-7)
+  }
+})
+
+test('solves two-bounce paths with physical impacts, spin, and the requested catch', () => {
+  const base = {
+    from: [0, 1.5, 0], to: [1, 1.8, -0.5], radius: 0.09, gravity: 9.81,
+    restitution: 0.8, friction: 0.04, spin: [1, 0, 5], bounces: 2,
+  }
+  for (const [direction, catchDirection, duration] of [['down', 'up', 2.25], ['up', 'down', 4]]) {
+    const solution = solveBounce({ ...base, direction, catchDirection, duration })
+    assert.equal(solution.impacts.length, 2)
+    let position = base.from
+    let velocity = solution.velocity
+    let spin = { x: base.spin[0], y: base.spin[1], z: base.spin[2] }
+    let previousTime = 0
+    assert.equal(velocity.y > 0, direction === 'up')
+    for (const impact of solution.impacts) {
+      const dt = impact.time - previousTime
+      assert.ok(dt > 0 && impact.time < duration)
+      const arrival = [
+        position[0] + velocity.x * dt,
+        position[1] + velocity.y * dt - 0.5 * base.gravity * dt ** 2,
+        position[2] + velocity.z * dt,
+      ]
+      arrival.forEach((value, axis) => assert.ok(Math.abs(value - impact.position[axis]) < 1e-7))
+      const incomingY = velocity.y - base.gravity * dt
+      assert.ok(incomingY < 0)
+      assert.ok(Math.abs(impact.reboundVelocity.y + base.restitution * incomingY) < 1e-8)
+      const dx = impact.reboundVelocity.x - velocity.x
+      const dz = impact.reboundVelocity.z - velocity.z
+      assert.ok(Math.hypot(dx, dz) <= base.friction * (1 + base.restitution) * -incomingY + 1e-8)
+      assert.ok(Math.abs(impact.reboundSpin.x - (spin.x - 2.5 * dz / base.radius)) < 1e-8)
+      assert.ok(Math.abs(impact.reboundSpin.z - (spin.z + 2.5 * dx / base.radius)) < 1e-8)
+      position = impact.position
+      velocity = impact.reboundVelocity
+      spin = impact.reboundSpin
+      previousTime = impact.time
+    }
+    const remaining = duration - previousTime
+    const final = [
+      position[0] + velocity.x * remaining,
+      position[1] + velocity.y * remaining - 0.5 * base.gravity * remaining ** 2,
+      position[2] + velocity.z * remaining,
+    ]
+    final.forEach((value, axis) => assert.ok(Math.abs(value - base.to[axis]) < 1e-7))
+    assert.equal(velocity.y - base.gravity * remaining > 0, catchDirection === 'up')
+  }
+  assert.throws(() => solveBounce({ ...base, duration: 0.5, direction: 'down', catchDirection: 'up' }), /two-bounce.*catch moving up/)
+  assert.throws(() => solveBounce({ ...base, duration: 2, bounces: 3 }), /count/)
+  const frictionless = solveBounce({ ...base, duration: 2.25, friction: 0, catchDirection: 'up' })
+  for (const impact of frictionless.impacts) {
+    assert.equal(impact.reboundVelocity.x, frictionless.velocity.x)
+    assert.equal(impact.reboundVelocity.z, frictionless.velocity.z)
+    assert.deepEqual(impact.reboundSpin, { x: 1, y: 0, z: 5 })
+  }
+  const sticking = solveBounce({ ...base, duration: 2.25, friction: 100, catchDirection: 'up' })
+  for (const impact of sticking.impacts) {
+    assert.ok(Math.abs(impact.reboundVelocity.x + base.radius * impact.reboundSpin.z) < 1e-8)
+    assert.ok(Math.abs(impact.reboundVelocity.z - base.radius * impact.reboundSpin.x) < 1e-8)
+  }
+})
+
+test('allows an apex catch after two bounces for either catch direction', () => {
+  const base = {
+    from: [0, 1.5, 0], to: [1, 1.8, 0], radius: 0.09, gravity: 9.81,
+    restitution: 1, friction: 0, spin: [0, 0, 0], bounces: 2, direction: 'down',
+  }
+  const impactSpeed = Math.sqrt(2 * base.gravity * (base.to[1] - base.radius))
+  const firstTime = (impactSpeed - Math.sqrt(impactSpeed ** 2 -
+    2 * base.gravity * (base.from[1] - base.radius))) / base.gravity
+  const duration = firstTime + 3 * impactSpeed / base.gravity
+  for (const catchDirection of ['up', 'down']) {
+    const solution = solveBounce({ ...base, duration, catchDirection })
+    const second = solution.impacts[1]
+    assert.ok(Math.abs(second.reboundVelocity.y - base.gravity * (duration - second.time)) < 1e-7)
+  }
 })
 
 test('bounce friction couples spin and horizontal rebound and obeys the impulse limit', () => {
