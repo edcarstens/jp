@@ -59,7 +59,7 @@ independently of catch sounds.
 - Drag a juggler to move, and drag the round handle to turn. Positions snap to 0.25 units and angles to 15 degrees; hold Shift to move freely. Arrow keys move and `[` `]` turn the selected juggler.
 - Formation presets, **All face the center**, and exact X, Z, height, and facing fields are in the side panel.
 - Turn on **Moving pattern** to set poses at chosen beats: pick a beat, then move a juggler. Paths can be straight or smooth, **Stop at this pose** makes a juggler pause there, and **Play** previews the movement. Red path segments exceed the movement speed warning limit. Dotted segments are role changes.
-- **Apply** returns the result to the page that opened the editor. **Copy JSON**, **Load JSON**, and **Copy viewer link** work without an opener.
+- **Apply** returns the result to the page that opened the editor. **Open file…** reads a `.json` file of positions, **Load from box** applies JSON typed or pasted into the text box, and **Copy JSON** and **Copy viewer link** copy the result. These work without an opener. When no `mhn` pattern is given, the loaded positions also set the juggler names.
 
 ### Format
 One juggler stands at the origin. Multiple jugglers are evenly spaced around a horizontal circle, with adjacent jugglers 3.5 world units apart and each facing inward. The default order is natural label order, so numbered jugglers such as `A0`–`A4` occupy consecutive positions by index, regardless of hand-sequence order.

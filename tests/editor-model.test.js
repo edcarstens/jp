@@ -4,6 +4,7 @@ import {
   buildMovement,
   createDocument,
   formation,
+  loadPositions,
   placementAt,
   readRequest,
   removePlacement,
@@ -25,6 +26,15 @@ test('takes jugglers from the pattern, explicit names, or existing positions', (
   const broken = request('mhn=[[A,3,4],[B,3,3]]&jugglers=A,B')
   assert.match(broken.error, /^Pattern:/)
   assert.deepEqual(broken.jugglers, ['A', 'B'])
+})
+
+test('loaded positions name the jugglers only when no pattern does', () => {
+  const text = '{"X":{"position":[1,0,0],"yawDegrees":0},"Y":{"position":[-1,0,0],"yawDegrees":0},"Z":{"position":[0,0,1],"yawDegrees":0}}'
+  const loaded = loadPositions(request('jugglers=A,B'), text)
+  assert.deepEqual(loaded.request.jugglers, ['X', 'Y', 'Z'])
+  assert.deepEqual(loaded.document.jugglers, ['X', 'Y', 'Z'])
+  assert.throws(() => loadPositions(request('mhn=[[A,B3],[B,A3]]'), text))
+  assert.throws(() => loadPositions(request('jugglers=A,B'), ' '), /no positions/)
 })
 
 test('round-trips edits through the viewer format', () => {

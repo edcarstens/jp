@@ -8,6 +8,7 @@ import {
   createDocument,
   formation,
   keyframeAt,
+  loadPositions,
   lockedPeriod,
   parseJugglerLabels,
   placementAt,
@@ -531,11 +532,39 @@ async function copy(text, what) {
 }
 on('copy-json', 'click', () => copy(serialize(model), 'JSON'))
 on('copy-link', 'click', () => copy(viewerURL(serialize(model)), 'viewer link'))
-on('load', 'click', () => {
+function reveal(text) {
+  showMessage(text)
+  element('message').scrollIntoView({ block: 'nearest' })
+}
+
+function load(text, source) {
   stopPlaying()
-  commit(createDocument(request, element('json').value))
+  const loaded = loadPositions(request, text)
+  request = loaded.request
+  commit(loaded.document)
   setValue('json', serialize(model))
   fit()
+  reveal([`Loaded positions from ${source}.`, loaded.document.notice].filter(Boolean).join(' '))
+}
+
+on('load', 'click', () => {
+  try {
+    load(element('json').value, 'the box')
+  } catch (error) {
+    reveal(`Could not load the box: ${error.message}`)
+  }
+})
+on('open-file', 'click', () => element('file').click())
+element('file').addEventListener('change', async () => {
+  const input = element('file')
+  const [file] = input.files
+  if (!file) return
+  try {
+    load(await file.text(), file.name)
+  } catch (error) {
+    reveal(`Could not load ${file.name}: ${error.message}`)
+  }
+  input.value = '' // so that the same file can be opened again after editing it
 })
 if (returnOrigin && window.opener) {
   element('apply').hidden = false

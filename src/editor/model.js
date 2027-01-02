@@ -95,6 +95,14 @@ export function createDocument(request, input = null) {
   }
 }
 
+// Positions typed or read from a file. Without a pattern, they decide who the jugglers are.
+export function loadPositions(request, text) {
+  if (!text.trim()) throw new Error('There are no positions to load')
+  const labels = request.pattern ? [] : labelsInPositions(text)
+  const next = labels.length ? { ...request, jugglers: labels } : request
+  return { request: next, document: createDocument(next, text) }
+}
+
 export function setPeriod(document, period) {
   if (!Number.isFinite(period) || period <= 0) {
     throw new Error('The period must be a positive number of beats')
