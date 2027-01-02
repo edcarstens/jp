@@ -68,6 +68,9 @@ function normalizePositions(positions, jugglers, allowMissing = false) {
       entry.facing.length === 3 &&
       entry.facing.every(Number.isFinite)
     const hasYaw = Number.isFinite(entry?.yawDegrees)
+    if (entry?.stop !== undefined && typeof entry.stop !== 'boolean') {
+      throw new Error(`juggler_positions stop for ${juggler} must be true or false`)
+    }
     if (
       !entry ||
       typeof entry !== 'object' ||
@@ -98,6 +101,7 @@ function normalizePositions(positions, jugglers, allowMissing = false) {
     return [juggler, {
       position: [...entry.position],
       yaw,
+      ...(entry.stop ? { stop: true } : {}),
     }]
   }))
 }
@@ -126,6 +130,9 @@ export function resolveJugglerLayout(input, jugglers, spacing = DEFAULT_SPACING)
   if (!Array.isArray(value.poses) || value.poses.length === 0) {
     throw new Error('juggler_positions movement must contain at least one pose')
   }
+  if (value.path !== undefined && value.path !== 'linear' && value.path !== 'smooth') {
+    throw new Error('juggler_positions movement path must be "linear" or "smooth"')
+  }
 
   let previousBeat = -1
   const poses = value.poses.map((pose, index) => {
@@ -144,7 +151,9 @@ export function resolveJugglerLayout(input, jugglers, spacing = DEFAULT_SPACING)
     return { beat: pose.beat, jugglers: normalizePositions(pose.jugglers, jugglers, index > 0) }
   })
 
-  return { positions: poses[0].jugglers, movement: { period: value.period, poses } }
+  const movement = { period: value.period, poses }
+  if (value.path === 'smooth') movement.path = 'smooth'
+  return { positions: poses[0].jugglers, movement }
 }
 
 export function applyRolePermutationToMovement(movement, pattern) {
@@ -176,35 +185,76 @@ export function applyRolePermutationToMovement(movement, pattern) {
   return { ...movement, roleCycles }
 }
 
+function positiveModulo(value, divisor) {
+  return ((value % divisor) + divisor) % divisor
+}
+
+function samePosition(left, right) {
+  return left.position.every((coordinate, i) => coordinate === right.position[i])
+}
+
+// Velocity in units per beat at a smooth-path keyframe. It is zero beside a
+// stationary segment so that pauses never overshoot.
+function keyframeVelocity(previous, key, next) {
+  if (key.stop || samePosition(previous, key) || samePosition(key, next)) return [0, 0, 0]
+  return next.position.map((coordinate, i) =>
+    (coordinate - previous.position[i]) / (next.beat - previous.beat))
+}
+
 export function jugglerPoseAtBeat(movement, juggler, beat) {
-  const phase = ((beat % movement.period) + movement.period) % movement.period
-  const cycle = movement.roleCycles?.[juggler]
-  const repetition = Math.floor(beat / movement.period)
-  const cycleIndex = cycle ? ((repetition % cycle.length) + cycle.length) % cycle.length : 0
-  const role = cycle ? cycle[cycleIndex] : juggler
-  const nextRole = cycle ? cycle[(cycleIndex + 1) % cycle.length] : role
-  const poses = movement.poses
-  let from = poses[0]
-  let to = poses[0]
-  for (let i = 1; i < poses.length; i++) {
-    if (!Object.hasOwn(poses[i].jugglers, role)) continue
-    if (phase < poses[i].beat) {
-      to = poses[i]
-      break
-    }
-    from = poses[i]
+  const { period, poses } = movement
+  const phase = positiveModulo(beat, period)
+  const cycle = movement.roleCycles?.[juggler] ?? [juggler]
+  const repetition = Math.floor(beat / period)
+  const roleKeys = cycleIndex => {
+    const role = cycle[positiveModulo(cycleIndex, cycle.length)]
+    return poses
+      .filter(pose => Object.hasOwn(pose.jugglers, role))
+      .map(pose => ({ ...pose.jugglers[role], beat: pose.beat }))
   }
-  const endBeat = to === poses[0] ? movement.period : to.beat
-  const amount = (phase - from.beat) / (endBeat - from.beat)
-  const start = from.jugglers[role]
-  const end = to.jugglers[to === poses[0] ? nextRole : role]
+  // Keyframe by index relative to this repetition, continuing into the
+  // previous and next roles when the index falls outside the current one.
+  const keyAt = index => {
+    let cycleIndex = repetition
+    let offset = 0
+    let keys = roleKeys(cycleIndex)
+    while (index < 0) {
+      keys = roleKeys(--cycleIndex)
+      index += keys.length
+      offset -= period
+    }
+    while (index >= keys.length) {
+      index -= keys.length
+      keys = roleKeys(++cycleIndex)
+      offset += period
+    }
+    return { ...keys[index], beat: keys[index].beat + offset }
+  }
+
+  const index = roleKeys(repetition).findLastIndex(key => key.beat <= phase)
+  const start = keyAt(index)
+  const end = keyAt(index + 1)
+  const duration = end.beat - start.beat
+  const amount = (phase - start.beat) / duration
   const yawDelta = Math.atan2(Math.sin(end.yaw - start.yaw), Math.cos(end.yaw - start.yaw))
 
-  return {
-    position: start.position.map((coordinate, i) =>
-      coordinate + (end.position[i] - coordinate) * amount),
-    yaw: start.yaw + yawDelta * amount,
+  let position
+  if (movement.path === 'smooth') {
+    const startVelocity = keyframeVelocity(keyAt(index - 1), start, end)
+    const endVelocity = keyframeVelocity(start, end, keyAt(index + 2))
+    const squared = amount * amount
+    const cubed = squared * amount
+    position = start.position.map((coordinate, i) =>
+      (2 * cubed - 3 * squared + 1) * coordinate +
+      (cubed - 2 * squared + amount) * duration * startVelocity[i] +
+      (-2 * cubed + 3 * squared) * end.position[i] +
+      (cubed - squared) * duration * endVelocity[i])
+  } else {
+    position = start.position.map((coordinate, i) =>
+      coordinate + (end.position[i] - coordinate) * amount)
   }
+
+  return { position, yaw: start.yaw + yawDelta * amount }
 }
 
 export function findRoleBoundarySpeedWarnings(movement, beatDuration, maxSpeed = 2.5) {

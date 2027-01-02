@@ -1,0 +1,276 @@
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: #101522;
+  color: #f3eadb;
+  font: 13px system-ui, sans-serif;
+}
+
+main {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 290px;
+  grid-template-rows: minmax(0, 1fr);
+  height: 100vh;
+}
+
+#stage {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+#floor {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  touch-action: none;
+  user-select: none;
+}
+
+aside {
+  overflow-y: auto;
+  padding: 14px;
+  border-left: 1px solid #495269;
+}
+
+h1 {
+  margin: 0 0 8px;
+  color: #e7bd75;
+  font-size: 16px;
+}
+
+fieldset {
+  display: grid;
+  gap: 8px;
+  margin: 12px 0 0;
+  border: 1px solid #495269;
+  border-radius: 8px;
+}
+
+legend,
+label {
+  color: #e7bd75;
+}
+
+label {
+  display: grid;
+  gap: 4px;
+  flex: 1;
+  min-width: 0;
+}
+
+label.check {
+  display: flex;
+  align-items: center;
+}
+
+input,
+select,
+textarea,
+button {
+  padding: 6px 8px;
+  border: 1px solid #495269;
+  border-radius: 5px;
+  background: #20283a;
+  color: #f3eadb;
+  font: inherit;
+}
+
+input:not([type='checkbox'], [type='range']),
+select,
+textarea {
+  width: 100%;
+}
+
+button {
+  cursor: pointer;
+}
+
+button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+button.primary,
+button.current {
+  background: #e7bd75;
+  color: #101522;
+  font-weight: 700;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+fieldset .row {
+  margin-top: 0;
+}
+
+#movement-fields {
+  display: grid;
+  gap: 8px;
+}
+
+#placement-fields {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+a {
+  color: #8fc7ff;
+}
+
+#message {
+  margin: 0 0 8px;
+  color: #ffb4a8;
+}
+
+#message:empty {
+  display: none;
+}
+
+.hint {
+  color: #9aa2b8;
+}
+
+#timeline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  border-top: 1px solid #495269;
+}
+
+#beat-slider {
+  flex: 1;
+  min-width: 160px;
+}
+
+#timeline label {
+  display: flex;
+  flex: none;
+  align-items: center;
+}
+
+#beat {
+  width: 80px !important;
+}
+
+#pose-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  width: 100%;
+}
+
+.grid-line {
+  stroke: #273047;
+  stroke-width: 0.015;
+}
+
+.grid-axis {
+  stroke: #495269;
+  stroke-width: 0.03;
+}
+
+.path {
+  fill: none;
+  stroke-width: 0.06;
+  stroke-linecap: round;
+}
+
+.path.role-change {
+  stroke-dasharray: 0.08 0.14;
+}
+
+.path.fast {
+  stroke: #ff4d4d !important;
+  stroke-width: 0.1;
+}
+
+.key {
+  cursor: pointer;
+  stroke: #101522;
+  stroke-width: 0.03;
+}
+
+.juggler {
+  cursor: grab;
+}
+
+.juggler .arm {
+  fill: none;
+  stroke-width: 0.16;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.juggler .head {
+  stroke: #101522;
+  stroke-width: 0.04;
+}
+
+.juggler .nose {
+  fill: #f3eadb;
+}
+
+.juggler .hit {
+  fill: transparent;
+}
+
+.juggler.selected .hit {
+  stroke: #e7bd75;
+  stroke-width: 0.035;
+  stroke-dasharray: 0.1 0.1;
+}
+
+.juggler text {
+  fill: #101522;
+  font-size: 0.24px;
+  font-weight: 700;
+  text-anchor: middle;
+  dominant-baseline: central;
+  pointer-events: none;
+}
+
+.juggler text.hand {
+  fill: #9aa2b8;
+  font-size: 0.17px;
+}
+
+.rotate-handle {
+  cursor: crosshair;
+  fill: #e7bd75;
+}
+
+.rotate-line {
+  stroke: #e7bd75;
+  stroke-width: 0.025;
+}
+
+@media (max-width: 720px) {
+  main {
+    grid-template-columns: 1fr;
+    height: auto;
+  }
+
+  #stage {
+    height: 70vh;
+  }
+
+  aside {
+    border-left: 0;
+  }
+}

@@ -148,6 +148,56 @@ test('follows permuted roles continuously across repeated movement periods', () 
   }
 })
 
+test('curves smoothly through poses while pausing at held and stop poses', () => {
+  const pose = (x, z, stop) => ({ position: [x, 0, z], yawDegrees: 0, stop })
+  const resolve = path => resolveJugglerLayout(JSON.stringify({
+    period: 4,
+    path,
+    poses: [
+      { beat: 0, jugglers: { A: pose(1, 0), B: pose(0, 0), C: pose(0, 0) } },
+      { beat: 1, jugglers: { A: pose(0, 1), B: pose(2, 0), C: pose(2, 0, true) } },
+      { beat: 2, jugglers: { A: pose(-1, 0), B: pose(2, 0), C: pose(4, 0) } },
+      { beat: 3, jugglers: { A: pose(0, -1) } },
+    ],
+  }), ['A', 'B', 'C']).movement
+  const smooth = resolve('smooth')
+  const at = (movement, juggler, beat) => jugglerPoseAtBeat(movement, juggler, beat).position
+
+  assert.deepEqual(at(smooth, 'A', 1), [0, 0, 1])
+  assert.ok(Math.hypot(...at(smooth, 'A', 0.5)) > Math.hypot(...at(resolve(), 'A', 0.5)) + 0.1)
+  const velocity = beat => (at(smooth, 'A', beat + 1e-6)[0] - at(smooth, 'A', beat - 1e-6)[0]) / 2e-6
+  assert.ok(Math.abs(velocity(1) + 1) < 1e-4)
+  assert.ok(Math.abs(velocity(4) - velocity(0)) < 1e-4)
+
+  for (const beat of [1.25, 1.5, 1.75]) assert.ok(Math.abs(at(smooth, 'B', beat)[0] - 2) < 1e-9)
+  assert.ok(Math.abs(at(smooth, 'C', 1 + 1e-4)[0] - 2) < 1e-6)
+  assert.throws(() => resolve('wiggly'), /path/)
+})
+
+test('keeps smooth paths continuous when jugglers change roles', () => {
+  const pose = (x, z) => ({ position: [x, 0, z], yawDegrees: 0 })
+  const pattern = normalizePattern('[[A,3,3],[B,3,3]]', undefined, { rolePermutation: ['B', 'A'] })
+  const { movement: poses } = resolveJugglerLayout(JSON.stringify({
+    period: 2,
+    path: 'smooth',
+    poses: [
+      { beat: 0, jugglers: { A: pose(0, 0), B: pose(4, 0) } },
+      { beat: 1, jugglers: { A: pose(2, 1), B: pose(2, -1) } },
+    ],
+  }), pattern.jugglers)
+  const movement = applyRolePermutationToMovement(poses, pattern)
+  const velocity = (from, to) => {
+    const start = jugglerPoseAtBeat(movement, 'A', from).position
+    return jugglerPoseAtBeat(movement, 'A', to).position.map((value, i) => (value - start[i]) / (to - from))
+  }
+
+  for (const boundary of [2, 4]) {
+    const before = velocity(boundary - 1e-6, boundary)
+    const after = velocity(boundary, boundary + 1e-6)
+    before.forEach((value, i) => assert.ok(Math.abs(value - after[i]) < 1e-4))
+  }
+})
+
 test('warns when role-permutation movement exceeds the speed limit', () => {
   const movement = {
     period: 2,

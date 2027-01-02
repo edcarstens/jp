@@ -52,6 +52,16 @@ independently of catch sounds.
 
 ## Juggler positions
 
+### Position editor
+
+`editor.html` is an aerial view of the jugglers, showing head and arms. Open it with **Edit positions** in the viewer's pattern settings, or directly; it accepts the viewer's `mhn`, `hands`, `role_permutations`, and `juggler_positions` URL parameters.
+
+- Drag a juggler to move, and drag the round handle to turn. Positions snap to 0.25 units and angles to 15 degrees; hold Shift to move freely. Arrow keys move and `[` `]` turn the selected juggler.
+- Formation presets, **All face the center**, and exact X, Z, height, and facing fields are in the side panel.
+- Turn on **Moving pattern** to set poses at chosen beats: pick a beat, then move a juggler. Paths can be straight or smooth, **Stop at this pose** makes a juggler pause there, and **Play** previews the movement. Red path segments exceed the movement speed warning limit. Dotted segments are role changes.
+- **Apply** returns the result to the page that opened the editor. **Copy JSON**, **Load JSON**, and **Copy viewer link** work without an opener.
+
+### Format
 One juggler stands at the origin. Multiple jugglers are evenly spaced around a horizontal circle, with adjacent jugglers 3.5 world units apart and each facing inward. The default order is natural label order, so numbered jugglers such as `A0`–`A4` occupy consecutive positions by index, regardless of hand-sequence order.
 
 Custom positions can be supplied with the `juggler_positions` URL query parameter as URL-encoded JSON, keyed by the juggler labels used in the MHN pattern:
@@ -85,6 +95,8 @@ For moving patterns, `juggler_positions` can instead contain a repeating list of
 ```
 
 The first pose must be at beat 0 and specify every juggler, using the same position and orientation format as static positions. Both `period` and `beat` values must be positive finite numbers except that `beat` may be 0. Fractional beat values are allowed; for example, `2.5` is valid, with no tenth-of-a-beat restriction. Subsequent pose beats must increase strictly and be less than `period`; they may omit jugglers. Each juggler interpolates independently between their own specified poses. Without a role permutation, each returns to their first pose at the end of the period; a juggler specified only at beat 0, such as B above, stays stationary. Positions interpolate linearly, and orientations turn along the shortest horizontal rotation. Movement follows simulation time, including dwell times when calculating throw and catch positions; no walking animation is applied.
+
+Add `"path": "smooth"` beside `period` to curve positions smoothly through the poses instead (the default is `"linear"`); orientations still turn at a steady rate between poses. With smooth paths, a juggler pose may include `"stop": true` to slow to a halt there, and a juggler also comes to rest next to any segment where they do not move.
 
 Role permutations can be supplied with the `role_permutations` URL query parameter as bare or quoted juggler labels. For example, `B,C,A` or `[B,C,A]` remaps role A to B, role B to C, and role C to A. Quoted JSON syntax such as `["B","C","A"]` is also accepted. The permutation is applied once at the start of each new MHN period, then repeats indefinitely. Each throw uses the source and destination roles active when it is thrown, even when it lands in a later period.
 

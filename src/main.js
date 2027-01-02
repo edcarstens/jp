@@ -23,6 +23,8 @@ import { createPlaygroundSlide } from './scene/playground-slide.js'
 import { setDefaultCameraView } from './scene/camera.js'
 import { createCatchSound, scheduleCatchSounds } from './audio/catch-sound.js'
 import { BALL_RADIUS } from './constants.js'
+import { openEditor } from './editor/bridge.js'
+import { viewerParams } from './editor/model.js'
 import {
   clubAngularVelocity,
   clubCenterAtHand,
@@ -97,7 +99,7 @@ for (const [name, input] of [
   if (value !== null) input.value = value
 }
 const vrmUrl = queryParams.get('vrm')
-const jugglerPositionsParam = queryParams.get('juggler_positions')
+let jugglerPositionsParam = queryParams.get('juggler_positions')
 const rolePermutationsParam = queryParams.get('role_permutations')
 const shoulderStandParam = queryParams.get('shoulder_stand')
 const slideScene = queryParams.get('scene') === 'slide'
@@ -1052,6 +1054,23 @@ window.addEventListener('resize', () => {
   if (Object.keys(activeJugglerPositions).length) {
     fitCamera(activeJugglerPositions, activeJugglerMovement)
   }
+})
+
+document.querySelector('#edit-positions').addEventListener('click', () => {
+  const params = new URLSearchParams(location.search)
+  params.set('mhn', patternInput.value)
+  params.set('beat_duration', beatInput.value)
+  if (handsInput.value.trim()) params.set('hands', handsInput.value)
+  else params.delete('hands')
+  if (jugglerPositionsParam !== null) params.set('juggler_positions', jugglerPositionsParam)
+  const opened = openEditor(params, positions => {
+    jugglerPositionsParam = positions
+    const url = new URL(location.href)
+    url.search = viewerParams(params, positions)
+    history.replaceState(null, '', url)
+    startPattern()
+  })
+  if (!opened) status.textContent = 'Allow pop-ups to open the position editor.'
 })
 
 startPattern()
